@@ -26,6 +26,7 @@ concurrency:
 
 env:
   GEODAT2SRS_REF: 368e4b324bb4b8c90da93d1b8429bd0af337dfda
+  SHRINK_THRESHOLD: "20"
 
 jobs:
   build:
@@ -37,7 +38,7 @@ jobs:
           echo "RELEASE_NAME=Auto Release $(date -u +%Y-%m-%d\ %H:%M\ UTC)" >> "$GITHUB_ENV"
 
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -71,14 +72,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [ "${{ inputs.force_publish }}" = "true" ]; then
-            echo "SKIP_PUBLISH=false" >> "$GITHUB_ENV"
-            exit 0
-          fi
           mkdir -p ./prev
           set +e
           gh release download --pattern 'manifest.json' --dir ./prev --clobber
           set -e
+          if [ "${{ inputs.force_publish }}" = "true" ] || [ "${{ github.event_name }}" = "push" ]; then
+            echo "Force/push build: running full verification & publish chain."
+            echo "SKIP_PUBLISH=false" >> "$GITHUB_ENV"
+            exit 0
+          fi
           if [ ! -f ./prev/manifest.json ]; then
             echo "No previous manifest found; publishing initial release."
             echo "SKIP_PUBLISH=false" >> "$GITHUB_ENV"
@@ -98,7 +100,7 @@ jobs:
 
       - name: Checkout runetfreedom/geodat2srs
         if: env.SKIP_PUBLISH != 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: runetfreedom/geodat2srs
           ref: ${{ env.GEODAT2SRS_REF }}
@@ -106,9 +108,10 @@ jobs:
 
       - name: Set up Go
         if: env.SKIP_PUBLISH != 'true'
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: ./geodat2srs/go.mod
+          cache: false
 
       - name: Convert .dat to sing-box .srs
         if: env.SKIP_PUBLISH != 'true'
@@ -121,7 +124,17 @@ jobs:
           test -f ./tmp/sing-box/rule-set-geosite/geosite-cn.srs
           test -f './tmp/sing-box/rule-set-geosite/geosite-geolocation-!cn.srs'
 
-      - name: Validate with real Xray and sing-box cores
+      - name: Guard against upstream shrinkage
+        if: env.SKIP_PUBLISH != 'true'
+        run: |
+          python3 scripts/check_shrink.py \
+            --publish-dir ./publish \
+            --srs-dir ./tmp/sing-box \
+            --prev-manifest ./prev/manifest.json \
+            --threshold "${SHRINK_THRESHOLD}" \
+            --write-metrics ./tmp/metrics.json
+
+      - name: Validate with real Xray & sing-box cores + live routing anchors
         if: env.SKIP_PUBLISH != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -138,6 +151,7 @@ jobs:
           ./tools/xray version | head -n 1
           ./tools/sing-box version | head -n 1
           python3 scripts/verify_cores.py --xray ./tools/xray --singbox ./tools/sing-box --asset-dir ./publish --srs-dir ./tmp/sing-box
+          python3 scripts/check_anchors.py --xray ./tools/xray --asset-dir ./publish
 
       - name: Write manifest.json
         if: env.SKIP_PUBLISH != 'true'
@@ -149,6 +163,7 @@ jobs:
 
           publish = Path("./publish")
           srs = Path("./tmp/sing-box")
+          metrics = json.loads(Path("./tmp/metrics.json").read_text(encoding="utf-8"))
           geoip_sha = (publish / "geoip.dat.sha256sum").read_text(encoding="utf-8").split()[0]
           geosite_sha = (publish / "geosite.dat.sha256sum").read_text(encoding="utf-8").split()[0]
           manifest = {
@@ -156,8 +171,9 @@ jobs:
               "upstream_tag": os.environ["UPSTREAM_TAG"],
               "geoip_sha256": geoip_sha,
               "geosite_sha256": geosite_sha,
-              "srs_geoip_count": len(list((srs / "rule-set-geoip").glob("*.srs"))),
-              "srs_geosite_count": len(list((srs / "rule-set-geosite").glob("*.srs"))),
+              "srs_geoip_count": metrics["srs_geoip_count"],
+              "srs_geosite_count": metrics["srs_geosite_count"],
+              "metrics": metrics,
           }
           text = json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
           (publish / "manifest.json").write_text(text, encoding="utf-8")
@@ -192,7 +208,7 @@ jobs:
             ./publish/geosite.dat.sha256sum \
             ./publish/manifest.json \
             --title "${RELEASE_NAME}" \
-            --notes "Auto-synced from Loyalsoldier/v2ray-rules-dat (${UPSTREAM_TAG}), verified with real Xray & sing-box cores."
+            --notes "Auto-synced from Loyalsoldier/v2ray-rules-dat (${UPSTREAM_TAG}); verified with shrinkage guard + real Xray/sing-box cores + live routing anchor assertions."
 
       - name: Prune old releases (keep latest 10)
         if: env.SKIP_PUBLISH != 'true'
