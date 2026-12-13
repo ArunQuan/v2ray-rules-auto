@@ -1,0 +1,8 @@
+publish/
+tmp/
+tools/
+prev/
+geodat2srs/
+__pycache__/
+*.pyc
+.DS_Store

@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""Validate generated routing presets and .dat/.srs artifacts with real Xray and sing-box binaries."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+REQUIRED_GEOIP_SRS = [
+    "geoip-cn.srs",
+    "geoip-private.srs",
+    "geoip-google.srs",
+    "geoip-telegram.srs",
+]
+
+REQUIRED_GEOSITE_SRS = [
+    "geosite-cn.srs",
+    "geosite-tld-cn.srs",
+    "geosite-apple-cn.srs",
+    "geosite-google.srs",
+    "geosite-private.srs",
+    "geosite-geolocation-!cn.srs",
+    "geosite-category-ads-all.srs",
+    "geosite-gfw.srs",
+    "geosite-greatfire.srs",
+]
+
+
+def test_xray(xray_bin: Path, asset_dir: Path) -> None:
+    presets = ["whitelist.json", "whitelist-noad.json", "global.json", "blacklist.json"]
+    env = os.environ.copy()
+    env["XRAY_LOCATION_ASSET"] = str(asset_dir.resolve())
+
+    for name in presets:
+        raw_rules = json.loads((ROOT / "v2rayN" / name).read_text(encoding="utf-8"))
+        xray_rules = []
+        for r in raw_rules:
+            if not r.get("enabled", True):
+                continue
+            item = {"type": "field", "outboundTag": r["outboundTag"]}
+            for key in ("domain", "ip", "port", "network", "protocol"):
+                if key in r:
+                    item[key] = r[key]
+            xray_rules.append(item)
+
+        cfg = {
+            "log": {"loglevel": "warning"},
+            "inbounds": [
+                {"port": 10808, "listen": "127.0.0.1", "protocol": "socks", "settings": {}}
+            ],
+            "outbounds": [
+                {"tag": "proxy", "protocol": "freedom"},
+                {"tag": "direct", "protocol": "freedom"},
+                {"tag": "block", "protocol": "blackhole"},
+            ],
+            "routing": {
+                "domainStrategy": "IPOnDemand" if name.startswith("whitelist") else "AsIs",
+                "rules": xray_rules,
+            },
+        }
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as tf:
+            json.dump(cfg, tf, ensure_ascii=False, indent=2)
+            cfg_path = Path(tf.name)
+        try:
+            res = subprocess.run(
+                [str(xray_bin), "run", "-test", "-c", str(cfg_path)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if res.returncode != 0:
+                raise RuntimeError(
+                    f"Xray config test failed for {name}:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+                )
+            print(f"[OK] Xray validated {name}")
+        finally:
+            cfg_path.unlink(missing_ok=True)
+
+
+def test_singbox(singbox_bin: Path, srs_dir: Path) -> None:
+    geoip_dir = srs_dir / "rule-set-geoip"
+    geosite_dir = srs_dir / "rule-set-geosite"
+
+    rule_sets = []
+    for fname in REQUIRED_GEOIP_SRS:
+        fpath = geoip_dir / fname
+        if not fpath.is_file() or fpath.stat().st_size < 16:
+            raise RuntimeError(f"Missing or empty geoip srs: {fpath}")
+        rule_sets.append({
+            "tag": fname[:-4],
+            "type": "local",
+            "format": "binary",
+            "path": str(fpath.resolve()),
+        })
+
+    for fname in REQUIRED_GEOSITE_SRS:
+        fpath = geosite_dir / fname
+        if not fpath.is_file() or fpath.stat().st_size < 16:
+            raise RuntimeError(f"Missing or empty geosite srs: {fpath}")
+        rule_sets.append({
+            "tag": fname[:-4],
+            "type": "local",
+            "format": "binary",
+            "path": str(fpath.resolve()),
+        })
+
+    cfg = {
+        "log": {"level": "warn"},
+        "inbounds": [
+            {"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 10809}
+        ],
+        "outbounds": [
+            {"type": "direct", "tag": "direct"},
+            {"type": "direct", "tag": "proxy"},
+        ],
+        "route": {
+            "rule_set": rule_sets,
+            "rules": [
+                {"rule_set": ["geosite-category-ads-all"], "action": "reject"},
+                {"rule_set": ["geosite-private", "geosite-cn", "geosite-tld-cn", "geosite-apple-cn"], "outbound": "direct"},
+                {"rule_set": ["geosite-google", "geosite-geolocation-!cn"], "outbound": "proxy"},
+                {"rule_set": ["geoip-private", "geoip-cn"], "outbound": "direct"},
+            ],
+            "final": "proxy",
+        },
+    }
+
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as tf:
+        json.dump(cfg, tf, ensure_ascii=False, indent=2)
+        cfg_path = Path(tf.name)
+    try:
+        res = subprocess.run(
+            [str(singbox_bin), "check", "-c", str(cfg_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode != 0:
+            raise RuntimeError(
+                f"sing-box check failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+            )
+        print(f"[OK] sing-box validated {len(rule_sets)} core .srs rule-sets")
+    finally:
+        cfg_path.unlink(missing_ok=True)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--xray", type=Path, required=True)
+    parser.add_argument("--singbox", type=Path, required=True)
+    parser.add_argument("--asset-dir", type=Path, required=True)
+    parser.add_argument("--srs-dir", type=Path, required=True)
+    args = parser.parse_args()
+
+    test_xray(args.xray, args.asset_dir)
+    test_singbox(args.singbox, args.srs_dir)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,29 @@
+{
+  "routingItems": [
+    {
+      "domainStrategy": "IPOnDemand",
+      "finalOutboundTag": "proxy",
+      "remarks": "智能分流（去广告）",
+      "url": "https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/v2rayN/whitelist.json"
+    },
+    {
+      "domainStrategy": "IPOnDemand",
+      "finalOutboundTag": "proxy",
+      "remarks": "智能分流（无去广告）",
+      "url": "https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/v2rayN/whitelist-noad.json"
+    },
+    {
+      "domainStrategy": "AsIs",
+      "finalOutboundTag": "proxy",
+      "remarks": "全局代理",
+      "url": "https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/v2rayN/global.json"
+    },
+    {
+      "domainStrategy": "AsIs",
+      "finalOutboundTag": "direct",
+      "remarks": "仅代理被墙",
+      "url": "https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/v2rayN/blacklist.json"
+    }
+  ],
+  "version": "Auto-v1"
+}

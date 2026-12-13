@@ -1,0 +1,216 @@
+name: Daily Build Rules
+
+on:
+  schedule:
+    - cron: "10 1 * * *" # 每天北京时间 09:10 自动构建
+  workflow_dispatch:
+    inputs:
+      force_publish:
+        description: "强制发布新版本（即使上游数据未变化）"
+        required: false
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths:
+      - "custom-*.txt"
+      - "scripts/**"
+      - ".github/workflows/build.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-v2ray-rules
+  cancel-in-progress: false
+
+env:
+  GEODAT2SRS_REF: 368e4b324bb4b8c90da93d1b8429bd0af337dfda
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set release metadata
+        run: |
+          echo "TAG_NAME=$(date -u +%Y%m%d%H%M)" >> "$GITHUB_ENV"
+          echo "RELEASE_NAME=Auto Release $(date -u +%Y-%m-%d\ %H:%M\ UTC)" >> "$GITHUB_ENV"
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Generate routing presets
+        run: |
+          python3 scripts/build_routing.py
+          for f in v2rayN/*.json; do
+            python3 -m json.tool "$f" > /dev/null
+          done
+
+      - name: Resolve latest Loyalsoldier release tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          UPSTREAM_TAG=$(gh api repos/Loyalsoldier/v2ray-rules-dat/releases/latest --jq .tag_name)
+          test -n "$UPSTREAM_TAG"
+          echo "UPSTREAM_TAG=$UPSTREAM_TAG" >> "$GITHUB_ENV"
+          echo "Upstream tag: $UPSTREAM_TAG"
+
+      - name: Download and verify upstream dat files
+        run: |
+          mkdir -p ./publish
+          BASE="https://github.com/Loyalsoldier/v2ray-rules-dat/releases/download/${UPSTREAM_TAG}"
+          curl --fail --retry 3 -sSL "${BASE}/geoip.dat" -o ./publish/geoip.dat
+          curl --fail --retry 3 -sSL "${BASE}/geoip.dat.sha256sum" -o ./publish/geoip.dat.sha256sum
+          curl --fail --retry 3 -sSL "${BASE}/geosite.dat" -o ./publish/geosite.dat
+          curl --fail --retry 3 -sSL "${BASE}/geosite.dat.sha256sum" -o ./publish/geosite.dat.sha256sum
+          (cd ./publish && sha256sum -c geoip.dat.sha256sum && sha256sum -c geosite.dat.sha256sum)
+
+      - name: Check if update is needed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ inputs.force_publish }}" = "true" ]; then
+            echo "SKIP_PUBLISH=false" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          mkdir -p ./prev
+          set +e
+          gh release download --pattern 'manifest.json' --dir ./prev --clobber
+          set -e
+          if [ ! -f ./prev/manifest.json ]; then
+            echo "No previous manifest found; publishing initial release."
+            echo "SKIP_PUBLISH=false" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          NEW_GEOIP=$(awk '{print $1}' ./publish/geoip.dat.sha256sum)
+          NEW_GEOSITE=$(awk '{print $1}' ./publish/geosite.dat.sha256sum)
+          OLD_GEOIP=$(python3 -c "import json; print(json.load(open('./prev/manifest.json')).get('geoip_sha256', ''))")
+          OLD_GEOSITE=$(python3 -c "import json; print(json.load(open('./prev/manifest.json')).get('geosite_sha256', ''))")
+          if [ "$NEW_GEOIP" = "$OLD_GEOIP" ] && [ "$NEW_GEOSITE" = "$OLD_GEOSITE" ]; then
+            echo "Upstream geoip/geosite unchanged; skipping Release/SRS rebuild."
+            echo "SKIP_PUBLISH=true" >> "$GITHUB_ENV"
+          else
+            echo "Upstream changed; proceeding with build."
+            echo "SKIP_PUBLISH=false" >> "$GITHUB_ENV"
+          fi
+
+      - name: Checkout runetfreedom/geodat2srs
+        if: env.SKIP_PUBLISH != 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: runetfreedom/geodat2srs
+          ref: ${{ env.GEODAT2SRS_REF }}
+          path: geodat2srs
+
+      - name: Set up Go
+        if: env.SKIP_PUBLISH != 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: ./geodat2srs/go.mod
+
+      - name: Convert .dat to sing-box .srs
+        if: env.SKIP_PUBLISH != 'true'
+        run: |
+          go build -C geodat2srs ./
+          mkdir -p ./tmp/sing-box/rule-set-geoip ./tmp/sing-box/rule-set-geosite
+          ./geodat2srs/geodat2srs geoip -i ./publish/geoip.dat -o ./tmp/sing-box/rule-set-geoip/ --prefix "geoip-"
+          ./geodat2srs/geodat2srs geosite -i ./publish/geosite.dat -o ./tmp/sing-box/rule-set-geosite/ --prefix "geosite-"
+          test -f ./tmp/sing-box/rule-set-geoip/geoip-cn.srs
+          test -f ./tmp/sing-box/rule-set-geosite/geosite-cn.srs
+          test -f './tmp/sing-box/rule-set-geosite/geosite-geolocation-!cn.srs'
+
+      - name: Validate with real Xray and sing-box cores
+        if: env.SKIP_PUBLISH != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p ./tools
+          XRAY_URL=$(gh api repos/XTLS/Xray-core/releases/latest --jq '.assets[] | select(.name=="Xray-linux-64.zip") | .browser_download_url')
+          SB_URL=$(gh api repos/SagerNet/sing-box/releases/latest --jq '.assets[] | select(.name | test("linux-amd64\\.tar\\.gz$")) | .browser_download_url' | head -n 1)
+          curl --fail --retry 3 -sSL "$XRAY_URL" -o ./tools/xray.zip
+          unzip -qo ./tools/xray.zip xray -d ./tools
+          chmod +x ./tools/xray
+          curl --fail --retry 3 -sSL "$SB_URL" -o ./tools/sing-box.tar.gz
+          tar -xzf ./tools/sing-box.tar.gz -C ./tools --strip-components=1 --wildcards '*/sing-box'
+          chmod +x ./tools/sing-box
+          ./tools/xray version | head -n 1
+          ./tools/sing-box version | head -n 1
+          python3 scripts/verify_cores.py --xray ./tools/xray --singbox ./tools/sing-box --asset-dir ./publish --srs-dir ./tmp/sing-box
+
+      - name: Write manifest.json
+        if: env.SKIP_PUBLISH != 'true'
+        run: |
+          python3 - <<'PYEOF'
+          import json, os
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          publish = Path("./publish")
+          srs = Path("./tmp/sing-box")
+          geoip_sha = (publish / "geoip.dat.sha256sum").read_text(encoding="utf-8").split()[0]
+          geosite_sha = (publish / "geosite.dat.sha256sum").read_text(encoding="utf-8").split()[0]
+          manifest = {
+              "built_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "upstream_tag": os.environ["UPSTREAM_TAG"],
+              "geoip_sha256": geoip_sha,
+              "geosite_sha256": geosite_sha,
+              "srs_geoip_count": len(list((srs / "rule-set-geoip").glob("*.srs"))),
+              "srs_geosite_count": len(list((srs / "rule-set-geosite").glob("*.srs"))),
+          }
+          text = json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
+          (publish / "manifest.json").write_text(text, encoding="utf-8")
+          (srs.parent / "manifest.json").write_text(text, encoding="utf-8")
+          print(text)
+          PYEOF
+
+      - name: Push orphan release branch for sing-box .srs
+        if: env.SKIP_PUBLISH != 'true'
+        run: |
+          mkdir -p ./release_work
+          cp -r ./tmp/sing-box ./release_work/sing-box
+          cp ./tmp/manifest.json ./release_work/manifest.json
+          cd ./release_work
+          git init -b release
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .
+          git commit -m "chore: update sing-box srs from Loyalsoldier ${UPSTREAM_TAG}"
+          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          git push --force origin release
+
+      - name: Publish GitHub Release with .dat files
+        if: env.SKIP_PUBLISH != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${TAG_NAME}" \
+            ./publish/geoip.dat \
+            ./publish/geoip.dat.sha256sum \
+            ./publish/geosite.dat \
+            ./publish/geosite.dat.sha256sum \
+            ./publish/manifest.json \
+            --title "${RELEASE_NAME}" \
+            --notes "Auto-synced from Loyalsoldier/v2ray-rules-dat (${UPSTREAM_TAG}), verified with real Xray & sing-box cores."
+
+      - name: Prune old releases (keep latest 10)
+        if: env.SKIP_PUBLISH != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAGS=$(gh release list --limit 50 --json tagName --jq '.[10:][].tagName')
+          for t in $TAGS; do
+            echo "Deleting old release $t"
+            gh release delete "$t" --yes --cleanup-tag || true
+          done
+
+      - name: Commit updated routing JSON to main if changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add v2rayN/
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: regenerate v2rayN routing presets [skip ci]"
+            git push origin main
+          fi

@@ -1,0 +1,3 @@
+# 自定义直连域名列表（每行一条，支持 v2ray 语法，如 domain:example.com / full:a.example.com / geosite:xxx）
+# 修改本文件后推送到 main 分支，GitHub Actions 会自动重新生成 v2rayN/*.json 路由规则。
+# 空行和以 # 开头的行会被忽略。
