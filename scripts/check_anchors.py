@@ -142,8 +142,8 @@ def run_preset_anchors(
         "log": {"loglevel": "error"},
         "dns": {
             "hosts": {
-                "unknown-cn-anchor.invalid": "223.5.5.5",
-                "unknown-us-anchor.invalid": "8.8.8.8",
+                "cn-ip-fallback-probe.unlisted-test-99173.com": "110.242.68.66",
+                "us-ip-fallback-probe.unlisted-test-99173.com": "93.184.216.34",
             },
             "servers": ["localhost"],
         },
@@ -244,9 +244,10 @@ def main() -> None:
                 ("192.168.1.1", "direct"),
                 ("223.5.5.5", "direct"),
                 ("114.114.114.114", "direct"),
+                ("110.242.68.66", "direct"),
                 ("8.8.8.8", "proxy"),
-                ("unknown-cn-anchor.invalid", "direct"),
-                ("unknown-us-anchor.invalid", "proxy"),
+                ("cn-ip-fallback-probe.unlisted-test-99173.com", "direct"),
+                ("us-ip-fallback-probe.unlisted-test-99173.com", "proxy"),
             ],
         ),
         (
@@ -256,8 +257,8 @@ def main() -> None:
                 ("doubleclick.net", "proxy"),
                 ("www.baidu.com", "direct"),
                 ("www.google.com", "proxy"),
-                ("unknown-cn-anchor.invalid", "direct"),
-                ("unknown-us-anchor.invalid", "proxy"),
+                ("cn-ip-fallback-probe.unlisted-test-99173.com", "direct"),
+                ("us-ip-fallback-probe.unlisted-test-99173.com", "proxy"),
             ],
         ),
         (
