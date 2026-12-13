@@ -13,7 +13,21 @@
 
 ---
 
-## 电脑端 v2rayN 保姆级教程（5 步搞定）
+## 方式一：Windows 一键自动配置脚本（推荐，换新电脑 10 秒搞定）
+
+在任何 Windows 电脑上打开 **PowerShell**，复制下面一行命令回车即可（纯系统自带 PowerShell 原生运行，自动备份原配置、绝不改动你的节点与订阅、自动写入全部三个地址 + 24 小时自动更新 + `IPOnDemand` + 防泄露 DNS + 下载校验最新 Geo 文件）：
+
+```powershell
+irm https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/scripts/setup-v2rayN.ps1 -OutFile "$env:TEMP\setup-v2rayN.ps1"; powershell -ExecutionPolicy Bypass -File "$env:TEMP\setup-v2rayN.ps1"
+```
+
+> - 如果想**先只读预览**不改动任何文件，把命令最后加上 `-DryRun` 即可。
+> - 如果直连 GitHub 下载 Geo 文件慢，可指定代理端口，例如加上 `-Proxy "http://127.0.0.1:10808"`。
+> - **脚本跑完后最后只需点 1 下**：重新打开 v2rayN → **设置 → 路由设置 → 左上角「一键导入规则集」** → 勾选 **`智能分流（去广告）`**（取消旧规则）→ 确定即可！
+
+---
+
+## 方式二：电脑端 v2rayN 手动配置保姆级教程（5 步搞定）
 
 ### 第 1 步：填三个规则地址
 
