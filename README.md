@@ -11,54 +11,88 @@
   - 服务器在国外或不确定 → **兜底代理（走国外）**
 - **苹果双账号友好**：`geosite:apple-cn`（App Store 下载 CDN、系统更新、国内 iCloud）走国内满速不费流量；纯海外苹果服务（Apple TV+ / Apple News / Apple Intelligence 等）自动落入海外代理。需要外区账号绑卡/全走代理时，临时切到「全局代理」预设即可。
 
-## 上游数据源
+---
+
+## 电脑端 v2rayN 保姆级教程（5 步搞定）
+
+### 第 1 步：填三个规则地址
+
+打开 v2rayN → 顶部点 **「设置」→「参数设置」→「v2rayN 设置」**，把下面三行分别复制进对应输入框：
+
+- **Geo 文件来源（Xray 用 `.dat`）**：
+  ```text
+  https://github.com/ArunQuan/v2ray-rules-auto/releases/latest/download/{0}.dat
+  ```
+- **sing-box ruleset 文件来源（sing-box / TUN 用 `.srs`）**：
+  ```text
+  https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/release/sing-box/rule-set-{0}/{1}.srs
+  ```
+- **路由规则集来源**：
+  ```text
+  https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/v2rayN/template.json
+  ```
+
+顺手把同一页面的 **「自动更新 Geo 文件的间隔」** 改成 `24`（每 24 小时自动更新一次），点右下角 **「确定」** 保存。
+
+### 第 2 步：下载最新规则库
+
+回到主界面 → 点顶部 **「帮助」→「检查更新」**：
+1. 确认 **`GeoFiles`** 那一行开关打开（如果直连 GitHub 慢，把底部的 **「通过代理更新」** 勾上）。
+2. 点右下角 **「检查并更新」**，等右侧提示下载成功后关闭窗口。
+
+### 第 3 步：一键导入并启用「智能分流」
+
+点顶部 **「设置」→「路由设置」**：
+1. 点左上角 **「一键导入规则集」**，列表里会新增四套预设：
+   - **`智能分流（去广告）`**（推荐主力）
+   - **`智能分流（无去广告）`**（如遇个别国内软件被广告规则误杀可切此项）
+   - **`全局代理`**（美区账号绑卡或需要全部流量走国外时临时切换）
+   - **`仅代理被墙`**（备用黑名单模式）
+2. **勾选 `智能分流（去广告）`**（把以前旧的绕过大陆取消勾选）。
+3. 窗口最上方第一行 **「域名解析策略」** 务必选 **`IPOnDemand`**（⚠️ 不要选 `AsIs`，否则不会按“服务器在国内”二次判断；第二行 sing-box 策略保持空白默认即可），点 **「确定」**。
+
+### 第 4 步：填一下防泄露 DNS
+
+点顶部 **「设置」→「DNS 设置」**（保持默认的简易 DNS 模式）：
+- **直连 DNS** 填：`223.5.5.5`（或 `119.29.29.29`）
+- **远程 DNS** 填：`https://cloudflare-dns.com/dns-query`
+- 点 **「确定」** 保存。
+
+### 第 5 步：开始使用
+
+回到主界面选好你的节点，打开底部的 **系统代理**（或 **TUN 模式**）即可使用，后续规则库会每天自动同步更新。
+
+---
+
+## 安卓端 v2rayNG 用法
+
+在 v2rayNG **设置 → 资产文件管理** 中，将两个文件下载地址分别改为：
+- `geoip.dat`：`https://github.com/ArunQuan/v2ray-rules-auto/releases/latest/download/geoip.dat`
+- `geosite.dat`：`https://github.com/ArunQuan/v2ray-rules-auto/releases/latest/download/geosite.dat`
+
+点击右上角更新资产文件后，路由模式选「绕过局域网及大陆地址」，域名策略选 `IPIfNonMatch` / `IPOnDemand`。
+
+---
+
+## 10 秒检查有没有配成功
+
+连上节点后做两件事：
+1. 打开 **淘宝 / 百度**：秒开，且在 v2rayN 日志里看到对应请求走 `direct`（直连）。
+2. 打开 https://ipleak.net 或 https://browserleaks.com/dns ：
+   - 顶部显示的是你的 **国外节点 IP**；
+   - 下方 **DNS** 列表里 **没有出现国内宽带 / 阿里 / 腾讯 DNS**（只看到 Cloudflare / Google 等国外 DNS），即说明分流与防 DNS 泄露全部生效。
+
+---
+
+## 上游数据源与自动更新
 
 - 核心规则库：`Loyalsoldier/v2ray-rules-dat`（每日同步 + SHA-256 校验）
 - sing-box 转换：`runetfreedom/geodat2srs`（自动生成 `rule-set-geoip` 与 `rule-set-geosite`）
-- 每日北京时间 **09:10** 自动构建，并通过真实 `Xray-core` 和 `sing-box` 二进制检查后发布。
-
----
-
-## v2rayN 快速配置（3 分钟）
-
-打开 **v2rayN → 设置 → 参数设置 → v2rayN 设置**，填入以下三个地址：
-
-1. **Geo 文件来源（Xray 用 `.dat`）**：
-   ```text
-   https://github.com/ArunQuan/v2ray-rules-auto/releases/latest/download/{0}.dat
-   ```
-2. **sing-box ruleset 文件来源（sing-box / TUN 用 `.srs`）**：
-   ```text
-   https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/release/sing-box/rule-set-{0}/{1}.srs
-   ```
-3. **路由规则集来源**：
-   ```text
-   https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/v2rayN/template.json
-   ```
-
-### 启用步骤
-
-1. 把 **「自动更新 Geo 文件的间隔」** 设为 `24`，点击确定。
-2. 菜单栏点 **帮助 → 检查更新**，确认 `GeoFiles` 为 `On`（可勾「通过代理更新」），点 **检查并更新**。
-3. 菜单栏点 **设置 → 路由设置 → 一键导入规则集**，勾选 **`智能分流（去广告）`**（如果个别国内 App 被广告规则误杀，切 **`智能分流（无去广告）`**）。
-4. 顶部 **域名解析策略** 务必选 **`IPOnDemand`**（sing-box 域名解析策略留空默认即可）。
-5. **防 DNS 泄露设置**：在「DNS 基础设置」里保持简易 DNS，直连 DNS 填 `223.5.5.5` / `119.29.29.29`，远程 DNS 填 `https://cloudflare-dns.com/dns-query`。
-
----
-
-## 安卓 v2rayNG 用法
-
-在 v2rayNG **设置 → 资产文件管理** 中，把 `geoip.dat` 和 `geosite.dat` 的下载地址分别改为：
-- `https://github.com/ArunQuan/v2ray-rules-auto/releases/latest/download/geoip.dat`
-- `https://github.com/ArunQuan/v2ray-rules-auto/releases/latest/download/geosite.dat`
-
-路由模式选「绕过局域网及大陆地址」，域名策略选 `IPIfNonMatch` / `IPOnDemand`。
-
----
+- 每日北京时间 **09:10** 通过 GitHub Actions 自动构建，并通过真实 `Xray-core` 和 `sing-box` 二进制检查后发布。
 
 ## 自定义增删域名
 
-直接在 GitHub 网页编辑仓库根目录下的三个干净文件即可，保存提交后 Actions 会自动重新生成路由 JSON：
+直接在 GitHub 网页编辑仓库根目录下的三个文件并提交，Actions 会自动重新生成 `v2rayN/*.json`：
 - `custom-direct.txt`：强制直连域名
 - `custom-proxy.txt`：强制代理域名
 - `custom-block.txt`：强制拦截域名
