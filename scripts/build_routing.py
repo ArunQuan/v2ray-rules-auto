@@ -117,14 +117,6 @@ def build_whitelist(
             "domain": custom_block,
         })
 
-    if enable_ads:
-        rules.append({
-            "outboundTag": "block",
-            "enabled": True,
-            "remarks": "广告拦截",
-            "domain": ["geosite:category-ads-all"],
-        })
-
     rules.append({
         "outboundTag": "block",
         "enabled": True,
@@ -156,6 +148,8 @@ def build_whitelist(
             "domain": custom_proxy,
         })
 
+    # 国内直连全部排在广告拦截之前，彻底避免广告库误杀国内 App/图片 CDN/支付接口；
+    # 先单独把 google.cn / g.cn 放代理，防止被 geosite:cn 截胡直连。
     rules.extend([
         {
             "outboundTag": "direct",
@@ -166,19 +160,19 @@ def build_whitelist(
         {
             "outboundTag": "proxy",
             "enabled": True,
-            "remarks": "Google全部代理",
-            "domain": ["geosite:google"],
+            "remarks": "Google中国跳转域名代理（避免被geosite:cn截胡）",
+            "domain": ["domain:google.cn", "domain:g.cn"],
         },
         {
             "outboundTag": "direct",
             "enabled": True,
-            "remarks": "国内域名直连",
+            "remarks": "国内域名直连（优先于广告拦截，国内零误杀）",
             "domain": ["geosite:cn"],
         },
         {
             "outboundTag": "direct",
             "enabled": True,
-            "remarks": ".cn后缀直连",
+            "remarks": ".cn后缀直连（优先于广告拦截，国内零误杀）",
             "domain": ["geosite:tld-cn"],
         },
         {
@@ -186,6 +180,23 @@ def build_whitelist(
             "enabled": True,
             "remarks": "Apple国内节点直连（海外苹果服务走后续代理）",
             "domain": ["geosite:apple-cn"],
+        },
+    ])
+
+    if enable_ads:
+        rules.append({
+            "outboundTag": "block",
+            "enabled": True,
+            "remarks": "仅拦截国外广告（国内域名已在上方放行直连）",
+            "domain": ["geosite:category-ads-all"],
+        })
+
+    rules.extend([
+        {
+            "outboundTag": "proxy",
+            "enabled": True,
+            "remarks": "Google全部代理",
+            "domain": ["geosite:google"],
         },
         {
             "outboundTag": "proxy",
@@ -285,12 +296,6 @@ def build_blacklist(
         {
             "outboundTag": "block",
             "enabled": True,
-            "remarks": "广告拦截",
-            "domain": ["geosite:category-ads-all"],
-        },
-        {
-            "outboundTag": "block",
-            "enabled": True,
             "remarks": "阻断UDP443禁QUIC",
             "port": "443",
             "network": "udp",
@@ -323,6 +328,24 @@ def build_blacklist(
             "enabled": True,
             "remarks": "局域网域名直连",
             "domain": ["geosite:private"],
+        },
+        {
+            "outboundTag": "proxy",
+            "enabled": True,
+            "remarks": "Google中国跳转域名代理",
+            "domain": ["domain:google.cn", "domain:g.cn"],
+        },
+        {
+            "outboundTag": "direct",
+            "enabled": True,
+            "remarks": "国内域名直连（避免广告规则误杀国内网络）",
+            "domain": ["geosite:cn", "geosite:tld-cn", "geosite:apple-cn"],
+        },
+        {
+            "outboundTag": "block",
+            "enabled": True,
+            "remarks": "仅拦截国外广告",
+            "domain": ["geosite:category-ads-all"],
         },
         {
             "outboundTag": "proxy",
@@ -384,7 +407,7 @@ def build_template() -> dict:
             {
                 "domainStrategy": "IPOnDemand",
                 "finalOutboundTag": "proxy",
-                "remarks": "智能分流（去广告）",
+                "remarks": "智能分流（仅去国外广告）",
                 "url": f"{RAW_BASE}/whitelist.json",
             },
             {
@@ -406,7 +429,7 @@ def build_template() -> dict:
                 "url": f"{RAW_BASE}/blacklist.json",
             },
         ],
-        "version": "Auto-v1",
+        "version": "Auto-v2",
     }
 
 

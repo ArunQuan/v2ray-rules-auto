@@ -232,15 +232,26 @@ def main() -> None:
             "whitelist.json",
             "IPOnDemand",
             [
+                # Foreign ads MUST be blocked
                 ("doubleclick.net", "block"),
+                ("pagead2.googlesyndication.com", "block"),
+                # Domestic sites & former ad-false-positive CN domains MUST go direct (zero CN disruption)
+                ("eclick.baidu.com", "direct"),
+                ("mobads.baidu.com", "direct"),
+                ("ad.12306.cn", "direct"),
+                ("p3-sign.douyinpic.com", "direct"),
                 ("www.baidu.com", "direct"),
                 ("www.taobao.com", "direct"),
                 ("www.gov.cn", "direct"),
                 ("swscan.apple.com", "direct"),
+                # Foreign sites & Google CN redirect MUST go proxy
                 ("www.google.com", "proxy"),
                 ("www.google.cn", "proxy"),
                 ("chatgpt.com", "proxy"),
                 ("github.com", "proxy"),
+                ("www.tiktok.com", "proxy"),
+                ("www.youtube.com", "proxy"),
+                # IP & unknown-domain secondary routing
                 ("192.168.1.1", "direct"),
                 ("223.5.5.5", "direct"),
                 ("114.114.114.114", "direct"),
@@ -276,6 +287,8 @@ def main() -> None:
             "AsIs",
             [
                 ("doubleclick.net", "block"),
+                ("eclick.baidu.com", "direct"),
+                ("ad.12306.cn", "direct"),
                 ("www.baidu.com", "direct"),
                 ("www.google.com", "proxy"),
                 ("192.168.1.1", "direct"),
