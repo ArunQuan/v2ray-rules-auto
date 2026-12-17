@@ -100,6 +100,14 @@ def load_custom(path: Path) -> list[str]:
     return items
 
 
+FOREIGN_AD_CORE_DOMAINS = [
+    "domain:doubleclick.net",
+    "domain:googlesyndication.com",
+    "domain:googleadservices.com",
+    "domain:adservice.google.com",
+]
+
+
 def build_whitelist(
     *,
     enable_ads: bool,
@@ -148,7 +156,15 @@ def build_whitelist(
             "domain": custom_proxy,
         })
 
-    # 国内直连全部排在广告拦截之前，彻底避免广告库误杀国内 App/图片 CDN/支付接口；
+    if enable_ads:
+        rules.append({
+            "outboundTag": "block",
+            "enabled": True,
+            "remarks": "海外核心广告前置拦截（避免被geosite:cn误收录的Google广告漏拦）",
+            "domain": FOREIGN_AD_CORE_DOMAINS,
+        })
+
+    # 国内直连全部排在通用广告拦截之前，彻底避免广告库误杀国内 App/图片 CDN/支付接口；
     # 先单独把 google.cn / g.cn 放代理，防止被 geosite:cn 截胡直连。
     rules.extend([
         {
@@ -334,6 +350,12 @@ def build_blacklist(
             "enabled": True,
             "remarks": "Google中国跳转域名代理",
             "domain": ["domain:google.cn", "domain:g.cn"],
+        },
+        {
+            "outboundTag": "block",
+            "enabled": True,
+            "remarks": "海外核心广告前置拦截",
+            "domain": FOREIGN_AD_CORE_DOMAINS,
         },
         {
             "outboundTag": "direct",
