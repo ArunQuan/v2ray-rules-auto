@@ -163,57 +163,85 @@ def build_whitelist(
             "remarks": "海外核心广告前置拦截（避免被geosite:cn误收录的Google广告漏拦）",
             "domain": FOREIGN_AD_CORE_DOMAINS,
         })
+        rules.extend([
+            {
+                "outboundTag": "direct",
+                "enabled": True,
+                "remarks": "中国公共DNS域名直连",
+                "domain": CN_DNS_DOMAINS,
+            },
+            {
+                "outboundTag": "proxy",
+                "enabled": True,
+                "remarks": "Google中国跳转域名代理（避免被geosite:cn截胡）",
+                "domain": ["domain:google.cn", "domain:g.cn"],
+            },
+            {
+                "outboundTag": "direct",
+                "enabled": True,
+                "remarks": "国内域名直连（优先于广告拦截，国内零误杀）",
+                "domain": ["geosite:cn"],
+            },
+            {
+                "outboundTag": "direct",
+                "enabled": True,
+                "remarks": ".cn后缀直连（优先于广告拦截，国内零误杀）",
+                "domain": ["geosite:tld-cn"],
+            },
+            {
+                "outboundTag": "direct",
+                "enabled": True,
+                "remarks": "Apple国内节点直连（海外苹果服务走后续代理）",
+                "domain": ["geosite:apple-cn"],
+            },
+            {
+                "outboundTag": "block",
+                "enabled": True,
+                "remarks": "仅拦截国外广告（国内域名已在上方放行直连）",
+                "domain": ["geosite:category-ads-all"],
+            },
+            {
+                "outboundTag": "proxy",
+                "enabled": True,
+                "remarks": "Google全部代理",
+                "domain": ["geosite:google"],
+            },
+        ])
+    else:
+        rules.extend([
+            {
+                "outboundTag": "direct",
+                "enabled": True,
+                "remarks": "中国公共DNS域名直连",
+                "domain": CN_DNS_DOMAINS,
+            },
+            {
+                "outboundTag": "proxy",
+                "enabled": True,
+                "remarks": "Google全部代理",
+                "domain": ["geosite:google"],
+            },
+            {
+                "outboundTag": "direct",
+                "enabled": True,
+                "remarks": "国内域名直连",
+                "domain": ["geosite:cn"],
+            },
+            {
+                "outboundTag": "direct",
+                "enabled": True,
+                "remarks": ".cn后缀直连",
+                "domain": ["geosite:tld-cn"],
+            },
+            {
+                "outboundTag": "direct",
+                "enabled": True,
+                "remarks": "Apple国内节点直连（海外苹果服务走后续代理）",
+                "domain": ["geosite:apple-cn"],
+            },
+        ])
 
-    # 国内直连全部排在通用广告拦截之前，彻底避免广告库误杀国内 App/图片 CDN/支付接口；
-    # 先单独把 google.cn / g.cn 放代理，防止被 geosite:cn 截胡直连。
     rules.extend([
-        {
-            "outboundTag": "direct",
-            "enabled": True,
-            "remarks": "中国公共DNS域名直连",
-            "domain": CN_DNS_DOMAINS,
-        },
-        {
-            "outboundTag": "proxy",
-            "enabled": True,
-            "remarks": "Google中国跳转域名代理（避免被geosite:cn截胡）",
-            "domain": ["domain:google.cn", "domain:g.cn"],
-        },
-        {
-            "outboundTag": "direct",
-            "enabled": True,
-            "remarks": "国内域名直连（优先于广告拦截，国内零误杀）",
-            "domain": ["geosite:cn"],
-        },
-        {
-            "outboundTag": "direct",
-            "enabled": True,
-            "remarks": ".cn后缀直连（优先于广告拦截，国内零误杀）",
-            "domain": ["geosite:tld-cn"],
-        },
-        {
-            "outboundTag": "direct",
-            "enabled": True,
-            "remarks": "Apple国内节点直连（海外苹果服务走后续代理）",
-            "domain": ["geosite:apple-cn"],
-        },
-    ])
-
-    if enable_ads:
-        rules.append({
-            "outboundTag": "block",
-            "enabled": True,
-            "remarks": "仅拦截国外广告（国内域名已在上方放行直连）",
-            "domain": ["geosite:category-ads-all"],
-        })
-
-    rules.extend([
-        {
-            "outboundTag": "proxy",
-            "enabled": True,
-            "remarks": "Google全部代理",
-            "domain": ["geosite:google"],
-        },
         {
             "outboundTag": "proxy",
             "enabled": True,
