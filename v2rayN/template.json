@@ -3,7 +3,7 @@
     {
       "domainStrategy": "IPOnDemand",
       "finalOutboundTag": "proxy",
-      "remarks": "智能分流（去广告）",
+      "remarks": "智能分流（仅去国外广告）",
       "url": "https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/v2rayN/whitelist.json"
     },
     {
@@ -25,5 +25,5 @@
       "url": "https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/v2rayN/blacklist.json"
     }
   ],
-  "version": "Auto-v1"
+  "version": "Auto-v2"
 }

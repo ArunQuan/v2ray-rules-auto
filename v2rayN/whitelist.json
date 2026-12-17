@@ -2,14 +2,6 @@
   {
     "outboundTag": "block",
     "enabled": true,
-    "remarks": "广告拦截",
-    "domain": [
-      "geosite:category-ads-all"
-    ]
-  },
-  {
-    "outboundTag": "block",
-    "enabled": true,
     "remarks": "阻断UDP443禁QUIC",
     "port": "443",
     "network": "udp"
@@ -20,6 +12,17 @@
     "remarks": "局域网域名直连",
     "domain": [
       "geosite:private"
+    ]
+  },
+  {
+    "outboundTag": "block",
+    "enabled": true,
+    "remarks": "海外核心广告前置拦截（避免被geosite:cn误收录的Google广告漏拦）",
+    "domain": [
+      "domain:doubleclick.net",
+      "domain:googlesyndication.com",
+      "domain:googleadservices.com",
+      "domain:adservice.google.com"
     ]
   },
   {
@@ -37,15 +40,16 @@
   {
     "outboundTag": "proxy",
     "enabled": true,
-    "remarks": "Google全部代理",
+    "remarks": "Google中国跳转域名代理（避免被geosite:cn截胡）",
     "domain": [
-      "geosite:google"
+      "domain:google.cn",
+      "domain:g.cn"
     ]
   },
   {
     "outboundTag": "direct",
     "enabled": true,
-    "remarks": "国内域名直连",
+    "remarks": "国内域名直连（优先于广告拦截，国内零误杀）",
     "domain": [
       "geosite:cn"
     ]
@@ -53,7 +57,7 @@
   {
     "outboundTag": "direct",
     "enabled": true,
-    "remarks": ".cn后缀直连",
+    "remarks": ".cn后缀直连（优先于广告拦截，国内零误杀）",
     "domain": [
       "geosite:tld-cn"
     ]
@@ -64,6 +68,22 @@
     "remarks": "Apple国内节点直连（海外苹果服务走后续代理）",
     "domain": [
       "geosite:apple-cn"
+    ]
+  },
+  {
+    "outboundTag": "block",
+    "enabled": true,
+    "remarks": "仅拦截国外广告（国内域名已在上方放行直连）",
+    "domain": [
+      "geosite:category-ads-all"
+    ]
+  },
+  {
+    "outboundTag": "proxy",
+    "enabled": true,
+    "remarks": "Google全部代理",
+    "domain": [
+      "geosite:google"
     ]
   },
   {
