@@ -1,10 +1,11 @@
 [
   {
-    "outboundTag": "block",
+    "outboundTag": "direct",
     "enabled": true,
-    "remarks": "阻断UDP443禁QUIC",
-    "port": "443",
-    "network": "udp"
+    "remarks": "BitTorrent直连（避免BT/PT流量消耗VPS与DMCA风险）",
+    "protocol": [
+      "bittorrent"
+    ]
   },
   {
     "outboundTag": "direct",
@@ -29,15 +30,42 @@
   {
     "outboundTag": "proxy",
     "enabled": true,
-    "remarks": "Google全部代理",
+    "remarks": "Apple海外专属服务代理（Apple TV+/Intelligence/News/外区播客）",
     "domain": [
-      "geosite:google"
+      "geosite:apple-tvplus",
+      "geosite:apple-intelligence",
+      "geosite:icloudprivaterelay",
+      "domain:guzzoni.apple.com",
+      "domain:smoot.apple.com",
+      "domain:gspe1-ssl.ls.apple.com",
+      "domain:apple-relay.apple.com",
+      "domain:apple-relay.cloudflare.com",
+      "domain:apple-relay.fastly-edge.com",
+      "domain:cp4.cloudflare.com",
+      "domain:apple.news",
+      "domain:news-assets.apple.com",
+      "domain:news-client.apple.com",
+      "domain:news-client-search.apple.com",
+      "domain:news-edge.apple.com",
+      "domain:news-events.apple.com",
+      "full:podcasts.apple.com",
+      "full:bookkeeper.itunes.apple.com",
+      "full:play.itunes.apple.com"
+    ]
+  },
+  {
+    "outboundTag": "proxy",
+    "enabled": true,
+    "remarks": "Google中国跳转域名代理（避免被geosite:cn截胡）",
+    "domain": [
+      "domain:google.cn",
+      "domain:g.cn"
     ]
   },
   {
     "outboundTag": "direct",
     "enabled": true,
-    "remarks": "国内域名直连",
+    "remarks": "国内域名直连（保留国内QUIC且零广告误杀）",
     "domain": [
       "geosite:cn"
     ]
@@ -45,7 +73,7 @@
   {
     "outboundTag": "direct",
     "enabled": true,
-    "remarks": ".cn后缀直连",
+    "remarks": ".cn后缀直连（保留国内QUIC且零广告误杀）",
     "domain": [
       "geosite:tld-cn"
     ]
@@ -53,9 +81,48 @@
   {
     "outboundTag": "direct",
     "enabled": true,
-    "remarks": "Apple国内节点直连（海外苹果服务走后续代理）",
+    "remarks": "国内游戏下载/微软国内CDN/BT Tracker直连（省流量满速）",
+    "domain": [
+      "geosite:category-games@cn",
+      "geosite:steam@cn",
+      "geosite:category-game-platforms-download@cn",
+      "geosite:category-public-tracker",
+      "geosite:microsoft@cn",
+      "domain:msftconnecttest.com",
+      "domain:msftncsi.com",
+      "domain:windowsupdate.com",
+      "domain:dl.delivery.mp.microsoft.com",
+      "domain:officecdn.microsoft.com"
+    ]
+  },
+  {
+    "outboundTag": "direct",
+    "enabled": true,
+    "remarks": "Apple国内节点直连（App Store下载/更新/国区iCloud满速）",
     "domain": [
       "geosite:apple-cn"
+    ]
+  },
+  {
+    "outboundTag": "block",
+    "enabled": true,
+    "remarks": "阻断已知海外域名QUIC(UDP443)强制稳定TCP（不影响国内直连）",
+    "domain": [
+      "geosite:google",
+      "geosite:youtube",
+      "geosite:category-ai-!cn",
+      "geosite:geolocation-!cn"
+    ],
+    "port": "443",
+    "network": "udp"
+  },
+  {
+    "outboundTag": "proxy",
+    "enabled": true,
+    "remarks": "Google与海外AI服务代理",
+    "domain": [
+      "geosite:google",
+      "geosite:category-ai-!cn"
     ]
   },
   {
@@ -119,10 +186,17 @@
   {
     "outboundTag": "direct",
     "enabled": true,
-    "remarks": "未知域名按IP二次分流：国内IP直连",
+    "remarks": "未知域名按IP二次分流：国内IP直连（含国内冷门CDN与QUIC）",
     "ip": [
       "geoip:cn"
     ]
+  },
+  {
+    "outboundTag": "block",
+    "enabled": true,
+    "remarks": "阻断未知海外流量QUIC(UDP443)强制稳定TCP",
+    "port": "443",
+    "network": "udp"
   },
   {
     "outboundTag": "proxy",

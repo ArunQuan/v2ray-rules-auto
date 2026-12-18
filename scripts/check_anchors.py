@@ -65,10 +65,61 @@ class TagProbeServer:
                     pass
 
 
+class TagProbeUdpServer:
+    """Local UDP listener that records which Xray outbound tag received the UDP packet."""
+
+    def __init__(self, tag: str, hit_queue: queue.Queue[str]) -> None:
+        self.tag = tag
+        self.hit_queue = hit_queue
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.bind(("127.0.0.1", 0))
+        self.port = self.sock.getsockname()[1]
+        self.sock.settimeout(0.5)
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+        self._thread.join(timeout=2)
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                data, addr = self.sock.recvfrom(4096)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            if data:
+                self.hit_queue.put(self.tag)
+                try:
+                    self.sock.sendto(b"OK", addr)
+                except OSError:
+                    pass
+
+
 def find_free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
+
+
+def _encode_socks5_addr(target: str) -> bytes:
+    try:
+        ip_obj = ipaddress.ip_address(target)
+        if ip_obj.version == 4:
+            return b"\x01" + ip_obj.packed
+        return b"\x04" + ip_obj.packed
+    except ValueError:
+        raw_host = target.encode("ascii")
+        return b"\x03" + bytes([len(raw_host)]) + raw_host
 
 
 def socks5_connect(socks_port: int, target: str, target_port: int = 80) -> None:
@@ -80,16 +131,7 @@ def socks5_connect(socks_port: int, target: str, target_port: int = 80) -> None:
         if resp != b"\x05\x00":
             raise RuntimeError(f"SOCKS5 handshake failed: {resp!r}")
 
-        try:
-            ip_obj = ipaddress.ip_address(target)
-            if ip_obj.version == 4:
-                addr_part = b"\x01" + ip_obj.packed
-            else:
-                addr_part = b"\x04" + ip_obj.packed
-        except ValueError:
-            raw_host = target.encode("ascii")
-            addr_part = b"\x03" + bytes([len(raw_host)]) + raw_host
-
+        addr_part = _encode_socks5_addr(target)
         req = b"\x05\x01\x00" + addr_part + struct.pack("!H", target_port)
         s.sendall(req)
         reply = s.recv(10)
@@ -101,6 +143,29 @@ def socks5_connect(socks_port: int, target: str, target_port: int = 80) -> None:
             s.recv(16)
         except OSError:
             pass
+
+
+def socks5_udp_send(socks_port: int, target: str, target_port: int = 443) -> None:
+    with socket.create_connection(("127.0.0.1", socks_port), timeout=5) as ctrl:
+        ctrl.settimeout(5)
+        ctrl.sendall(b"\x05\x01\x00")
+        resp = ctrl.recv(2)
+        if resp != b"\x05\x00":
+            raise RuntimeError(f"SOCKS5 UDP handshake failed: {resp!r}")
+        # CMD=0x03 (UDP ASSOCIATE), 0.0.0.0:0
+        ctrl.sendall(b"\x05\x03\x00\x01\x00\x00\x00\x00\x00\x00")
+        reply = ctrl.recv(10)
+        if len(reply) < 10 or reply[1] != 0x00:
+            raise RuntimeError(f"SOCKS5 UDP ASSOCIATE failed: {reply!r}")
+        relay_port = struct.unpack("!H", reply[8:10])[0]
+        pkt = b"\x00\x00\x00" + _encode_socks5_addr(target) + struct.pack("!H", target_port) + b"QUIC-PING"
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp_sock:
+            udp_sock.settimeout(1.5)
+            udp_sock.sendto(pkt, ("127.0.0.1", relay_port))
+            try:
+                udp_sock.recvfrom(64)
+            except OSError:
+                pass
 
 
 def wait_port_open(port: int, timeout: float = 10.0) -> None:
@@ -119,7 +184,7 @@ def run_preset_anchors(
     asset_dir: Path,
     preset_file: str,
     domain_strategy: str,
-    cases: list[tuple[str, str]],
+    cases: list[tuple[str, str]] | list[tuple[str, str, str, int]],
 ) -> None:
     raw_rules = json.loads((ROOT / "v2rayN" / preset_file).read_text(encoding="utf-8"))
     xray_rules = []
@@ -133,91 +198,119 @@ def run_preset_anchors(
         xray_rules.append(item)
 
     hit_q: queue.Queue[str] = queue.Queue()
-    probes = {tag: TagProbeServer(tag, hit_q) for tag in ("direct", "proxy", "block")}
-    for p in probes.values():
+    tcp_probes = {tag: TagProbeServer(tag, hit_q) for tag in ("direct", "proxy", "block")}
+    udp_probes = {tag: TagProbeUdpServer(tag, hit_q) for tag in ("direct", "proxy", "block")}
+    for p in (*tcp_probes.values(), *udp_probes.values()):
         p.start()
 
     socks_port = find_free_port()
-    cfg = {
-        "log": {"loglevel": "error"},
-        "dns": {
-            "hosts": {
-                "cn-ip-fallback-probe.unlisted-test-99173.com": "110.242.68.66",
-                "us-ip-fallback-probe.unlisted-test-99173.com": "93.184.216.34",
-            },
-            "servers": ["localhost"],
-        },
-        "inbounds": [
-            {
-                "port": socks_port,
-                "listen": "127.0.0.1",
-                "protocol": "socks",
-                "settings": {"udp": False},
-            }
-        ],
-        "outbounds": [
-            {
-                "tag": "proxy",
-                "protocol": "freedom",
-                "settings": {"redirect": f"127.0.0.1:{probes['proxy'].port}"},
-            },
-            {
-                "tag": "direct",
-                "protocol": "freedom",
-                "settings": {"redirect": f"127.0.0.1:{probes['direct'].port}"},
-            },
-            {
-                "tag": "block",
-                "protocol": "freedom",
-                "settings": {"redirect": f"127.0.0.1:{probes['block'].port}"},
-            },
-        ],
-        "routing": {
-            "domainStrategy": domain_strategy,
-            "rules": xray_rules,
-        },
-    }
-
-    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as tf:
-        json.dump(cfg, tf, ensure_ascii=False, indent=2)
-        cfg_path = Path(tf.name)
-
-    env = os.environ.copy()
-    env["XRAY_LOCATION_ASSET"] = str(asset_dir.resolve())
-    proc = subprocess.Popen(
-        [str(xray_bin), "run", "-c", str(cfg_path)],
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    try:
-        wait_port_open(socks_port)
-        failures: list[str] = []
-        for target, expected in cases:
-            while not hit_q.empty():
-                hit_q.get_nowait()
-            socks5_connect(socks_port, target, 80)
-            try:
-                actual = hit_q.get(timeout=3.0)
-            except queue.Empty:
-                actual = "<timeout>"
-            if actual != expected:
-                failures.append(f"  {target}: expected={expected}, actual={actual}")
+    # Bind separate outbounds with TCP/UDP redirect via freedom; for UDP probes we route via udp-specific port
+    # Note: Xray freedom redirect supports both TCP and UDP on the same port number; bind same port if available or test in two passes.
+    # For reliability across Windows/Linux, run TCP cases with TCP probe ports and UDP cases with UDP probe ports.
+    tcp_cases: list[tuple[str, str, int]] = []
+    udp_cases: list[tuple[str, str, int]] = []
+    for entry in cases:
+        if len(entry) == 2:
+            target, expected = entry
+            tcp_cases.append((target, expected, 80))
+        else:
+            target, expected, proto, port = entry
+            if proto == "udp":
+                udp_cases.append((target, expected, port))
             else:
-                print(f"  [OK] {preset_file:<19} {target:<28} -> {actual}")
-        if failures:
+                tcp_cases.append((target, expected, port))
+
+    def _run_pass(proto: str, sub_cases: list[tuple[str, str, int]], probes_map: dict) -> list[str]:
+        if not sub_cases:
+            return []
+        pass_socks_port = find_free_port()
+        cfg = {
+            "log": {"loglevel": "error"},
+            "dns": {
+                "hosts": {
+                    "cn-ip-fallback-probe.unlisted-test-99173.com": "110.242.68.66",
+                    "us-ip-fallback-probe.unlisted-test-99173.com": "93.184.216.34",
+                },
+                "servers": ["localhost"],
+            },
+            "inbounds": [
+                {
+                    "port": pass_socks_port,
+                    "listen": "127.0.0.1",
+                    "protocol": "socks",
+                    "settings": {"udp": proto == "udp", "ip": "127.0.0.1"},
+                }
+            ],
+            "outbounds": [
+                {
+                    "tag": "proxy",
+                    "protocol": "freedom",
+                    "settings": {"redirect": f"127.0.0.1:{probes_map['proxy'].port}"},
+                },
+                {
+                    "tag": "direct",
+                    "protocol": "freedom",
+                    "settings": {"redirect": f"127.0.0.1:{probes_map['direct'].port}"},
+                },
+                {
+                    "tag": "block",
+                    "protocol": "freedom",
+                    "settings": {"redirect": f"127.0.0.1:{probes_map['block'].port}"},
+                },
+            ],
+            "routing": {
+                "domainStrategy": domain_strategy,
+                "rules": xray_rules,
+            },
+        }
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as tf:
+            json.dump(cfg, tf, ensure_ascii=False, indent=2)
+            cfg_path = Path(tf.name)
+        env = os.environ.copy()
+        env["XRAY_LOCATION_ASSET"] = str(asset_dir.resolve())
+        proc = subprocess.Popen(
+            [str(xray_bin), "run", "-c", str(cfg_path)],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        failures: list[str] = []
+        try:
+            wait_port_open(pass_socks_port)
+            for target, expected, port in sub_cases:
+                while not hit_q.empty():
+                    hit_q.get_nowait()
+                if proto == "udp":
+                    socks5_udp_send(pass_socks_port, target, port)
+                else:
+                    socks5_connect(pass_socks_port, target, port)
+                try:
+                    actual = hit_q.get(timeout=3.0)
+                except queue.Empty:
+                    actual = "<timeout>"
+                label = f"{target}:{port}/{proto}"
+                if actual != expected:
+                    failures.append(f"  {label}: expected={expected}, actual={actual}")
+                else:
+                    print(f"  [OK] {preset_file:<19} {label:<42} -> {actual}")
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            cfg_path.unlink(missing_ok=True)
+        return failures
+
+    try:
+        all_failures = _run_pass("tcp", tcp_cases, tcp_probes) + _run_pass("udp", udp_cases, udp_probes)
+        if all_failures:
             raise AssertionError(
-                f"Anchor routing assertions failed for {preset_file}:\n" + "\n".join(failures)
+                f"Anchor routing assertions failed for {preset_file}:\n" + "\n".join(all_failures)
             )
     finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=3)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-        cfg_path.unlink(missing_ok=True)
-        for p in probes.values():
+        for p in (*tcp_probes.values(), *udp_probes.values()):
             p.stop()
 
 
@@ -235,6 +328,7 @@ def main() -> None:
                 # Foreign ads MUST be blocked
                 ("doubleclick.net", "block"),
                 ("pagead2.googlesyndication.com", "block"),
+                ("app-measurement.com", "block"),
                 # Domestic sites & former ad-false-positive CN domains MUST go direct (zero CN disruption)
                 ("eclick.baidu.com", "direct"),
                 ("mobads.baidu.com", "direct"),
@@ -243,11 +337,20 @@ def main() -> None:
                 ("www.baidu.com", "direct"),
                 ("www.taobao.com", "direct"),
                 ("www.gov.cn", "direct"),
+                # Domestic accelerated CDNs (Apple CN, Steam CN, Microsoft CN) MUST go direct
                 ("swscan.apple.com", "direct"),
-                # Foreign sites & Google CN redirect MUST go proxy
+                ("dl.steam.clngaa.com", "direct"),
+                ("steampowered.com.8686c.com", "direct"),
+                ("msftconnecttest.com", "direct"),
+                # Apple Overseas-only services MUST go proxy
+                ("tv.apple.com", "proxy"),
+                ("guzzoni.apple.com", "proxy"),
+                ("podcasts.apple.com", "proxy"),
+                # Foreign sites, AI & Google CN redirect MUST go proxy
                 ("www.google.com", "proxy"),
                 ("www.google.cn", "proxy"),
                 ("chatgpt.com", "proxy"),
+                ("claude.ai", "proxy"),
                 ("github.com", "proxy"),
                 ("www.tiktok.com", "proxy"),
                 ("www.youtube.com", "proxy"),
@@ -259,6 +362,13 @@ def main() -> None:
                 ("8.8.8.8", "proxy"),
                 ("cn-ip-fallback-probe.unlisted-test-99173.com", "direct"),
                 ("us-ip-fallback-probe.unlisted-test-99173.com", "proxy"),
+                # Selective QUIC (UDP/443): allow CN direct QUIC, block foreign/proxy QUIC
+                ("p3-sign.douyinpic.com", "direct", "udp", 443),
+                ("www.baidu.com", "direct", "udp", 443),
+                ("cn-ip-fallback-probe.unlisted-test-99173.com", "direct", "udp", 443),
+                ("www.youtube.com", "block", "udp", 443),
+                ("www.google.com", "block", "udp", 443),
+                ("us-ip-fallback-probe.unlisted-test-99173.com", "block", "udp", 443),
             ],
         ),
         (
@@ -267,9 +377,13 @@ def main() -> None:
             [
                 ("doubleclick.net", "proxy"),
                 ("www.baidu.com", "direct"),
+                ("dl.steam.clngaa.com", "direct"),
+                ("tv.apple.com", "proxy"),
                 ("www.google.com", "proxy"),
                 ("cn-ip-fallback-probe.unlisted-test-99173.com", "direct"),
                 ("us-ip-fallback-probe.unlisted-test-99173.com", "proxy"),
+                ("p3-sign.douyinpic.com", "direct", "udp", 443),
+                ("www.youtube.com", "block", "udp", 443),
             ],
         ),
         (
@@ -280,6 +394,7 @@ def main() -> None:
                 ("192.168.1.1", "direct"),
                 ("www.baidu.com", "proxy"),
                 ("www.google.com", "proxy"),
+                ("www.youtube.com", "block", "udp", 443),
             ],
         ),
         (
@@ -290,9 +405,13 @@ def main() -> None:
                 ("eclick.baidu.com", "direct"),
                 ("ad.12306.cn", "direct"),
                 ("www.baidu.com", "direct"),
+                ("tv.apple.com", "proxy"),
+                ("chatgpt.com", "proxy"),
                 ("www.google.com", "proxy"),
                 ("192.168.1.1", "direct"),
                 ("8.8.8.8", "proxy"),
+                ("p3-sign.douyinpic.com", "direct", "udp", 443),
+                ("www.youtube.com", "block", "udp", 443),
             ],
         ),
     ]
@@ -300,7 +419,7 @@ def main() -> None:
     for preset_file, strategy, cases in suites:
         print(f"=== Testing real Xray routing anchors: {preset_file} ({strategy}) ===")
         run_preset_anchors(args.xray, args.asset_dir, preset_file, strategy, cases)
-    print("[ALL PASS] All real Xray routing anchor assertions passed.")
+    print("[ALL PASS] All real Xray routing anchor assertions (TCP + selective QUIC UDP/443) passed.")
 
 
 if __name__ == "__main__":

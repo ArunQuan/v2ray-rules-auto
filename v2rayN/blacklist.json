@@ -8,18 +8,55 @@
     ]
   },
   {
-    "outboundTag": "block",
-    "enabled": true,
-    "remarks": "阻断UDP443禁QUIC",
-    "port": "443",
-    "network": "udp"
-  },
-  {
     "outboundTag": "direct",
     "enabled": true,
     "remarks": "局域网域名直连",
     "domain": [
       "geosite:private"
+    ]
+  },
+  {
+    "outboundTag": "block",
+    "enabled": true,
+    "remarks": "海外核心广告前置拦截",
+    "domain": [
+      "domain:doubleclick.net",
+      "domain:googlesyndication.com",
+      "domain:googleadservices.com",
+      "domain:adservice.google.com",
+      "domain:app-measurement.com",
+      "domain:2mdn.net",
+      "domain:admob.com",
+      "domain:taboola.com",
+      "domain:outbrain.com",
+      "domain:adnxs.com",
+      "domain:adsrvr.org"
+    ]
+  },
+  {
+    "outboundTag": "proxy",
+    "enabled": true,
+    "remarks": "Apple海外专属服务代理",
+    "domain": [
+      "geosite:apple-tvplus",
+      "geosite:apple-intelligence",
+      "geosite:icloudprivaterelay",
+      "domain:guzzoni.apple.com",
+      "domain:smoot.apple.com",
+      "domain:gspe1-ssl.ls.apple.com",
+      "domain:apple-relay.apple.com",
+      "domain:apple-relay.cloudflare.com",
+      "domain:apple-relay.fastly-edge.com",
+      "domain:cp4.cloudflare.com",
+      "domain:apple.news",
+      "domain:news-assets.apple.com",
+      "domain:news-client.apple.com",
+      "domain:news-client-search.apple.com",
+      "domain:news-edge.apple.com",
+      "domain:news-events.apple.com",
+      "full:podcasts.apple.com",
+      "full:bookkeeper.itunes.apple.com",
+      "full:play.itunes.apple.com"
     ]
   },
   {
@@ -32,24 +69,23 @@
     ]
   },
   {
-    "outboundTag": "block",
-    "enabled": true,
-    "remarks": "海外核心广告前置拦截",
-    "domain": [
-      "domain:doubleclick.net",
-      "domain:googlesyndication.com",
-      "domain:googleadservices.com",
-      "domain:adservice.google.com"
-    ]
-  },
-  {
     "outboundTag": "direct",
     "enabled": true,
-    "remarks": "国内域名直连（避免广告规则误杀国内网络）",
+    "remarks": "国内域名与CDN直连（保留国内QUIC且零广告误杀）",
     "domain": [
       "geosite:cn",
       "geosite:tld-cn",
-      "geosite:apple-cn"
+      "geosite:apple-cn",
+      "geosite:category-games@cn",
+      "geosite:steam@cn",
+      "geosite:category-game-platforms-download@cn",
+      "geosite:category-public-tracker",
+      "geosite:microsoft@cn",
+      "domain:msftconnecttest.com",
+      "domain:msftncsi.com",
+      "domain:windowsupdate.com",
+      "domain:dl.delivery.mp.microsoft.com",
+      "domain:officecdn.microsoft.com"
     ]
   },
   {
@@ -61,11 +97,26 @@
     ]
   },
   {
+    "outboundTag": "block",
+    "enabled": true,
+    "remarks": "阻断被墙/海外代理域名QUIC(UDP443)",
+    "domain": [
+      "geosite:google",
+      "geosite:youtube",
+      "geosite:category-ai-!cn",
+      "geosite:gfw",
+      "geosite:greatfire"
+    ],
+    "port": "443",
+    "network": "udp"
+  },
+  {
     "outboundTag": "proxy",
     "enabled": true,
-    "remarks": "Google代理",
+    "remarks": "Google与海外AI服务代理",
     "domain": [
-      "geosite:google"
+      "geosite:google",
+      "geosite:category-ai-!cn"
     ]
   },
   {

@@ -210,13 +210,12 @@ if ($null -ne $cfg.PSObject.Properties["GuiItem"] -and $null -ne $cfg.GuiItem) {
     }
 }
 
-# 3. Anti-DNS-leak SimpleDNSItem
+# 3. Anti-DNS-leak & anti-pollution SimpleDNSItem (pure-IP DoH + geoip:cn expectedIPs fallback)
 $simpleDns = Ensure-SubObject -Parent $cfg -Name "SimpleDNSItem"
-Set-JsonProp -Obj $simpleDns -Name "DirectDNS" -Value "223.5.5.5"
-Set-JsonProp -Obj $simpleDns -Name "RemoteDNS" -Value "https://cloudflare-dns.com/dns-query"
-if ($null -ne $simpleDns.PSObject.Properties["BootstrapDNS"] -and [string]::IsNullOrWhiteSpace($simpleDns.BootstrapDNS)) {
-    Set-JsonProp -Obj $simpleDns -Name "BootstrapDNS" -Value "223.5.5.5"
-}
+Set-JsonProp -Obj $simpleDns -Name "DirectDNS" -Value "https://223.5.5.5/dns-query,https://1.12.12.12/dns-query"
+Set-JsonProp -Obj $simpleDns -Name "RemoteDNS" -Value "https://1.1.1.1/dns-query,https://8.8.8.8/dns-query"
+Set-JsonProp -Obj $simpleDns -Name "BootstrapDNS" -Value "223.5.5.5"
+Set-JsonProp -Obj $simpleDns -Name "DirectExpectedIPs" -Value "geoip:cn"
 
 Write-Info "即将写入以下核心配置："
 Write-Host "  - GeoSourceUrl                : $GeoSourceUrl"
@@ -224,8 +223,10 @@ Write-Host "  - SrsSourceUrl                : $SrsSourceUrl"
 Write-Host "  - RouteRulesTemplateSourceUrl : $TemplateSourceUrl"
 Write-Host "  - AutoUpdateInterval          : 24 小时"
 Write-Host "  - DomainStrategy              : IPOnDemand (sing-box 留空)"
-Write-Host "  - SimpleDNSItem.DirectDNS     : 223.5.5.5"
-Write-Host "  - SimpleDNSItem.RemoteDNS     : https://cloudflare-dns.com/dns-query"
+Write-Host "  - SimpleDNSItem.DirectDNS     : https://223.5.5.5/dns-query,https://1.12.12.12/dns-query"
+Write-Host "  - SimpleDNSItem.RemoteDNS     : https://1.1.1.1/dns-query,https://8.8.8.8/dns-query"
+Write-Host "  - SimpleDNSItem.BootstrapDNS  : 223.5.5.5"
+Write-Host "  - SimpleDNSItem.ExpectedIPs   : geoip:cn (直连防污染自动回退)"
 
 $geoDir = Resolve-GeoTargetDir -RootDir $targetDir
 Write-Info "Geo 数据文件目标目录：$geoDir"
@@ -279,5 +280,5 @@ Write-Host ""
 Write-Host "================ 配置完成！最后只需点 1 下 ================" -ForegroundColor Green
 Write-Host "1. 重新打开 v2rayN；"
 Write-Host "2. 顶部点「设置 → 路由设置 → 左上角 一键导入规则集」；"
-Write-Host "3. 勾选「智能分流（仅去国外广告）」（取消勾选旧的绕过大陆），点「确定」即可！"
+Write-Host "3. 勾选「Auto-v3-智能分流（仅去国外广告）」（如列表存在旧版 Auto-v1/v2 可右键删除），点「确定」即可！"
 Write-Host "==========================================================" -ForegroundColor Green

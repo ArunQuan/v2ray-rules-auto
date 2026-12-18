@@ -2,15 +2,18 @@
 
 自托管的 **v2rayN / v2rayNG / Xray / sing-box** 全自动国内外分流规则仓库，每日自动同步权威上游并经真实双核校验后发布。
 
-## 分流逻辑
+## 分流逻辑（Auto-v3）
 
-- **确定的国内网站**：`geosite:cn` / `.cn` / 国内公共 DNS / `geosite:apple-cn` → **直连（走国内）**
-- **确定的国外网站**：`geosite:google` / `geosite:geolocation-!cn` → **代理（走国外）**
-- **未知域名（名单里没有）**：经远程加密 DoH 解析 IP 后按 `geoip:cn` 二次判断
-  - 服务器在国内 → **直连（走国内）**
-  - 服务器在国外或不确定 → **兜底代理（走国外）**
-- **苹果双账号友好**：`geosite:apple-cn`（App Store 下载 CDN、系统更新、国内 iCloud）走国内满速不费流量；纯海外苹果服务（Apple TV+ / Apple News / Apple Intelligence 等）自动落入海外代理。需要外区账号绑卡/全走代理时，临时切到「全局代理」预设即可。
-- **去广告零国内误杀**：`智能分流（仅去国外广告）` 把全部国内直连域名排在广告拦截之前，**所有国内 App、图片 CDN、短视频、支付与网站完全不经过广告拦截**，仅屏蔽海外网站广告（如 Google Ads / DoubleClick 等）。
+- **大流量直连保护（零误杀、不烧 VPS 流量）**：
+  - `BitTorrent` 协议与 `geosite:category-public-tracker` → **强制直连**（杜绝 BT/PT 消耗 VPS 流量与 DMCA 风险）；
+  - `geosite:cn` / `.cn` / 国内公共 DNS / `geosite:apple-cn` / `geosite:microsoft@cn` / `geosite:steam@cn` / `geosite:category-games@cn` / `geosite:category-game-platforms-download@cn` → **直连（走国内满速）**。
+- **选择性 QUIC 阻断（对标 Shadowrocket `block-quic = all-proxy`）**：
+  - **国内直连完整保留 UDP/443（HTTP/3 QUIC）加速**，彻底解决抖音/小红书/B站/微信等短视频图片因 QUIC 被掐而转圈裂图；
+  - **仅对海外/代理流量阻断 UDP/443**，强制回落稳定 TCP，避免代理隧道 UDP QoS 断流。
+- **苹果双账号友好**：`geosite:apple-tvplus` / `geosite:apple-intelligence` / `geosite:icloudprivaterelay` / Apple News / 外区 Podcasts 前置走海外代理；常规 App Store 下载 CDN、系统更新、国内 iCloud 走 `geosite:apple-cn` 国内满速直连。
+- **确定的国外与 AI 服务**：`geosite:google` / `geosite:category-ai-!cn`（OpenAI / Claude / Gemini 等） / `geosite:geolocation-!cn` → **直接代理**（零本地 DNS 查询）。
+- **未知域名二次分流**：所有域名规则排在所有 IP 规则之前；仅未收录域名经远程加密 DoH 解析 IP 后按 `geoip:cn` 二次判断——服务器在国内则直连（含 QUIC），在国外或不确定则兜底代理。
+- **去广告零国内误杀**：`智能分流（仅去国外广告）` 把全部国内直连域名排在通用广告拦截之前，仅拦截海外广告（前置拦截被 `cn` 误收的 Google Ads / DoubleClick，其余国外广告由 `geosite:category-ads-all` 拦截）。
 
 ---
 
@@ -24,7 +27,7 @@ irm https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/scripts/set
 
 > - 如果想**先只读预览**不改动任何文件，把命令最后加上 `-DryRun` 即可。
 > - 如果直连 GitHub 下载 Geo 文件慢，可指定代理端口，例如加上 `-Proxy "http://127.0.0.1:10808"`。
-> - **脚本跑完后最后只需点 1 下**：重新打开 v2rayN → **设置 → 路由设置 → 左上角「一键导入规则集」** → 勾选 **`智能分流（去广告）`**（取消旧规则）→ 确定即可！
+> - **脚本跑完后最后只需点 1 下**：重新打开 v2rayN → **设置 → 路由设置 → 左上角「一键导入规则集」** → 勾选 **`Auto-v3-智能分流（仅去国外广告）`**（旧版 `Auto-v1`/`Auto-v2` 可右键删除）→ 确定即可！
 
 ---
 
@@ -66,11 +69,13 @@ irm https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/scripts/set
 2. **勾选 `智能分流（仅去国外广告）`**（把以前旧的规则取消勾选）。
 3. 窗口最上方第一行 **「域名解析策略」** 务必选 **`IPOnDemand`**（⚠️ 不要选 `AsIs`，否则不会按“服务器在国内”二次判断；第二行 sing-box 策略保持空白默认即可），点 **「确定」**。
 
-### 第 4 步：填一下防泄露 DNS
+### 第 4 步：填一下防泄露 & 防污染加密 DNS
 
 点顶部 **「设置」→「DNS 设置」**（保持默认的简易 DNS 模式）：
-- **直连 DNS** 填：`223.5.5.5`（或 `119.29.29.29`）
-- **远程 DNS** 填：`https://cloudflare-dns.com/dns-query`
+- **直连 DNS** 填：`https://223.5.5.5/dns-query,https://1.12.12.12/dns-query`（IP 形态加密 DoH，防运营商劫持且零自举延迟）
+- **远程 DNS** 填：`https://1.1.1.1/dns-query,https://8.8.8.8/dns-query`（IP 形态海外加密 DoH，双备份防泄露）
+- **Bootstrap DNS** 填：`223.5.5.5`
+- **直连期望 IP（DirectExpectedIPs）** 填：`geoip:cn`（启用 v2rayN 内置防污染回退：若国内 DNS 异常返回非中国 IP，自动回退远程 DoH）
 - 点 **「确定」** 保存。
 
 ### 第 5 步：开始使用

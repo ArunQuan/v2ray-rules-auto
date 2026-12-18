@@ -105,6 +105,55 @@ FOREIGN_AD_CORE_DOMAINS = [
     "domain:googlesyndication.com",
     "domain:googleadservices.com",
     "domain:adservice.google.com",
+    "domain:app-measurement.com",
+    "domain:2mdn.net",
+    "domain:admob.com",
+    "domain:taboola.com",
+    "domain:outbrain.com",
+    "domain:adnxs.com",
+    "domain:adsrvr.org",
+]
+
+APPLE_OVERSEAS_DOMAINS = [
+    "geosite:apple-tvplus",
+    "geosite:apple-intelligence",
+    "geosite:icloudprivaterelay",
+    "domain:guzzoni.apple.com",
+    "domain:smoot.apple.com",
+    "domain:gspe1-ssl.ls.apple.com",
+    "domain:apple-relay.apple.com",
+    "domain:apple-relay.cloudflare.com",
+    "domain:apple-relay.fastly-edge.com",
+    "domain:cp4.cloudflare.com",
+    "domain:apple.news",
+    "domain:news-assets.apple.com",
+    "domain:news-client.apple.com",
+    "domain:news-client-search.apple.com",
+    "domain:news-edge.apple.com",
+    "domain:news-events.apple.com",
+    "full:podcasts.apple.com",
+    "full:bookkeeper.itunes.apple.com",
+    "full:play.itunes.apple.com",
+]
+
+CN_ACCELERATED_CDN_GEOSITES = [
+    "geosite:category-games@cn",
+    "geosite:steam@cn",
+    "geosite:category-game-platforms-download@cn",
+    "geosite:category-public-tracker",
+    "geosite:microsoft@cn",
+    "domain:msftconnecttest.com",
+    "domain:msftncsi.com",
+    "domain:windowsupdate.com",
+    "domain:dl.delivery.mp.microsoft.com",
+    "domain:officecdn.microsoft.com",
+]
+
+FOREIGN_QUIC_DOMAINS = [
+    "geosite:google",
+    "geosite:youtube",
+    "geosite:category-ai-!cn",
+    "geosite:geolocation-!cn",
 ]
 
 
@@ -125,21 +174,6 @@ def build_whitelist(
             "domain": custom_block,
         })
 
-    rules.append({
-        "outboundTag": "block",
-        "enabled": True,
-        "remarks": "阻断UDP443禁QUIC",
-        "port": "443",
-        "network": "udp",
-    })
-
-    rules.append({
-        "outboundTag": "direct",
-        "enabled": True,
-        "remarks": "局域网域名直连",
-        "domain": ["geosite:private"],
-    })
-
     if custom_direct:
         rules.append({
             "outboundTag": "direct",
@@ -156,98 +190,109 @@ def build_whitelist(
             "domain": custom_proxy,
         })
 
+    rules.extend([
+        {
+            "outboundTag": "direct",
+            "enabled": True,
+            "remarks": "BitTorrent直连（避免BT/PT流量消耗VPS与DMCA风险）",
+            "protocol": ["bittorrent"],
+        },
+        {
+            "outboundTag": "direct",
+            "enabled": True,
+            "remarks": "局域网域名直连",
+            "domain": ["geosite:private"],
+        },
+        {
+            "outboundTag": "direct",
+            "enabled": True,
+            "remarks": "中国公共DNS域名直连",
+            "domain": CN_DNS_DOMAINS,
+        },
+    ])
+
     if enable_ads:
         rules.append({
             "outboundTag": "block",
             "enabled": True,
-            "remarks": "海外核心广告前置拦截（避免被geosite:cn误收录的Google广告漏拦）",
+            "remarks": "海外核心广告前置拦截（防止被geosite:cn误收的Google等海外广告漏拦）",
             "domain": FOREIGN_AD_CORE_DOMAINS,
         })
-        rules.extend([
-            {
-                "outboundTag": "direct",
-                "enabled": True,
-                "remarks": "中国公共DNS域名直连",
-                "domain": CN_DNS_DOMAINS,
-            },
-            {
-                "outboundTag": "proxy",
-                "enabled": True,
-                "remarks": "Google中国跳转域名代理（避免被geosite:cn截胡）",
-                "domain": ["domain:google.cn", "domain:g.cn"],
-            },
-            {
-                "outboundTag": "direct",
-                "enabled": True,
-                "remarks": "国内域名直连（优先于广告拦截，国内零误杀）",
-                "domain": ["geosite:cn"],
-            },
-            {
-                "outboundTag": "direct",
-                "enabled": True,
-                "remarks": ".cn后缀直连（优先于广告拦截，国内零误杀）",
-                "domain": ["geosite:tld-cn"],
-            },
-            {
-                "outboundTag": "direct",
-                "enabled": True,
-                "remarks": "Apple国内节点直连（海外苹果服务走后续代理）",
-                "domain": ["geosite:apple-cn"],
-            },
-            {
-                "outboundTag": "block",
-                "enabled": True,
-                "remarks": "仅拦截国外广告（国内域名已在上方放行直连）",
-                "domain": ["geosite:category-ads-all"],
-            },
-            {
-                "outboundTag": "proxy",
-                "enabled": True,
-                "remarks": "Google全部代理",
-                "domain": ["geosite:google"],
-            },
-        ])
-    else:
-        rules.extend([
-            {
-                "outboundTag": "direct",
-                "enabled": True,
-                "remarks": "中国公共DNS域名直连",
-                "domain": CN_DNS_DOMAINS,
-            },
-            {
-                "outboundTag": "proxy",
-                "enabled": True,
-                "remarks": "Google全部代理",
-                "domain": ["geosite:google"],
-            },
-            {
-                "outboundTag": "direct",
-                "enabled": True,
-                "remarks": "国内域名直连",
-                "domain": ["geosite:cn"],
-            },
-            {
-                "outboundTag": "direct",
-                "enabled": True,
-                "remarks": ".cn后缀直连",
-                "domain": ["geosite:tld-cn"],
-            },
-            {
-                "outboundTag": "direct",
-                "enabled": True,
-                "remarks": "Apple国内节点直连（海外苹果服务走后续代理）",
-                "domain": ["geosite:apple-cn"],
-            },
-        ])
 
     rules.extend([
+        {
+            "outboundTag": "proxy",
+            "enabled": True,
+            "remarks": "Apple海外专属服务代理（Apple TV+/Intelligence/News/外区播客）",
+            "domain": APPLE_OVERSEAS_DOMAINS,
+        },
+        {
+            "outboundTag": "proxy",
+            "enabled": True,
+            "remarks": "Google中国跳转域名代理（避免被geosite:cn截胡）",
+            "domain": ["domain:google.cn", "domain:g.cn"],
+        },
+    ])
+
+    # 国内全生态与大流量CDN直连：位于通用去广告与QUIC阻断之前，保证国内零误杀且完整保留国内HTTP/3加速
+    rules.extend([
+        {
+            "outboundTag": "direct",
+            "enabled": True,
+            "remarks": "国内域名直连（保留国内QUIC且零广告误杀）",
+            "domain": ["geosite:cn"],
+        },
+        {
+            "outboundTag": "direct",
+            "enabled": True,
+            "remarks": ".cn后缀直连（保留国内QUIC且零广告误杀）",
+            "domain": ["geosite:tld-cn"],
+        },
+        {
+            "outboundTag": "direct",
+            "enabled": True,
+            "remarks": "国内游戏下载/微软国内CDN/BT Tracker直连（省流量满速）",
+            "domain": CN_ACCELERATED_CDN_GEOSITES,
+        },
+        {
+            "outboundTag": "direct",
+            "enabled": True,
+            "remarks": "Apple国内节点直连（App Store下载/更新/国区iCloud满速）",
+            "domain": ["geosite:apple-cn"],
+        },
+    ])
+
+    if enable_ads:
+        rules.append({
+            "outboundTag": "block",
+            "enabled": True,
+            "remarks": "仅拦截国外广告（全部国内域名已在上方放行直连）",
+            "domain": ["geosite:category-ads-all"],
+        })
+
+    # 仅阻断海外流量的UDP 443(QUIC)，防止代理通道UDP QoS断流；国内直连已在上方放行
+    rules.extend([
+        {
+            "outboundTag": "block",
+            "enabled": True,
+            "remarks": "阻断已知海外域名QUIC(UDP443)强制稳定TCP（不影响国内直连）",
+            "domain": FOREIGN_QUIC_DOMAINS,
+            "port": "443",
+            "network": "udp",
+        },
+        {
+            "outboundTag": "proxy",
+            "enabled": True,
+            "remarks": "Google与海外AI服务代理",
+            "domain": ["geosite:google", "geosite:category-ai-!cn"],
+        },
         {
             "outboundTag": "proxy",
             "enabled": True,
             "remarks": "境外域名代理",
             "domain": ["geosite:geolocation-!cn"],
         },
+        # --- 以下为IP规则区（必须全部位于所有domain规则之后，避免IPOnDemand过早触发DNS解析）---
         {
             "outboundTag": "direct",
             "enabled": True,
@@ -263,8 +308,15 @@ def build_whitelist(
         {
             "outboundTag": "direct",
             "enabled": True,
-            "remarks": "未知域名按IP二次分流：国内IP直连",
+            "remarks": "未知域名按IP二次分流：国内IP直连（含国内冷门CDN与QUIC）",
             "ip": ["geoip:cn"],
+        },
+        {
+            "outboundTag": "block",
+            "enabled": True,
+            "remarks": "阻断未知海外流量QUIC(UDP443)强制稳定TCP",
+            "port": "443",
+            "network": "udp",
         },
         {
             "outboundTag": "proxy",
@@ -286,20 +338,6 @@ def build_global(custom_block: list[str], custom_direct: list[str]) -> list[dict
             "remarks": "自定义拦截",
             "domain": custom_block,
         })
-    rules.extend([
-        {
-            "outboundTag": "block",
-            "enabled": True,
-            "remarks": "广告拦截",
-            "domain": ["geosite:category-ads-all"],
-        },
-        {
-            "outboundTag": "direct",
-            "enabled": True,
-            "remarks": "局域网域名直连",
-            "domain": ["geosite:private"],
-        },
-    ])
     if custom_direct:
         rules.append({
             "outboundTag": "direct",
@@ -311,8 +349,27 @@ def build_global(custom_block: list[str], custom_direct: list[str]) -> list[dict
         {
             "outboundTag": "direct",
             "enabled": True,
+            "remarks": "局域网域名直连",
+            "domain": ["geosite:private"],
+        },
+        {
+            "outboundTag": "block",
+            "enabled": True,
+            "remarks": "广告拦截",
+            "domain": ["geosite:category-ads-all"],
+        },
+        {
+            "outboundTag": "direct",
+            "enabled": True,
             "remarks": "局域网IP直连",
             "ip": ["geoip:private"],
+        },
+        {
+            "outboundTag": "block",
+            "enabled": True,
+            "remarks": "阻断代理流量QUIC(UDP443)强制稳定TCP",
+            "port": "443",
+            "network": "udp",
         },
         {
             "outboundTag": "proxy",
@@ -336,13 +393,6 @@ def build_blacklist(
             "enabled": True,
             "remarks": "BitTorrent直连",
             "protocol": ["bittorrent"],
-        },
-        {
-            "outboundTag": "block",
-            "enabled": True,
-            "remarks": "阻断UDP443禁QUIC",
-            "port": "443",
-            "network": "udp",
         },
     ]
     if custom_block:
@@ -374,22 +424,33 @@ def build_blacklist(
             "domain": ["geosite:private"],
         },
         {
-            "outboundTag": "proxy",
-            "enabled": True,
-            "remarks": "Google中国跳转域名代理",
-            "domain": ["domain:google.cn", "domain:g.cn"],
-        },
-        {
             "outboundTag": "block",
             "enabled": True,
             "remarks": "海外核心广告前置拦截",
             "domain": FOREIGN_AD_CORE_DOMAINS,
         },
         {
+            "outboundTag": "proxy",
+            "enabled": True,
+            "remarks": "Apple海外专属服务代理",
+            "domain": APPLE_OVERSEAS_DOMAINS,
+        },
+        {
+            "outboundTag": "proxy",
+            "enabled": True,
+            "remarks": "Google中国跳转域名代理",
+            "domain": ["domain:google.cn", "domain:g.cn"],
+        },
+        {
             "outboundTag": "direct",
             "enabled": True,
-            "remarks": "国内域名直连（避免广告规则误杀国内网络）",
-            "domain": ["geosite:cn", "geosite:tld-cn", "geosite:apple-cn"],
+            "remarks": "国内域名与CDN直连（保留国内QUIC且零广告误杀）",
+            "domain": [
+                "geosite:cn",
+                "geosite:tld-cn",
+                "geosite:apple-cn",
+                *CN_ACCELERATED_CDN_GEOSITES,
+            ],
         },
         {
             "outboundTag": "block",
@@ -398,10 +459,24 @@ def build_blacklist(
             "domain": ["geosite:category-ads-all"],
         },
         {
+            "outboundTag": "block",
+            "enabled": True,
+            "remarks": "阻断被墙/海外代理域名QUIC(UDP443)",
+            "domain": [
+                "geosite:google",
+                "geosite:youtube",
+                "geosite:category-ai-!cn",
+                "geosite:gfw",
+                "geosite:greatfire",
+            ],
+            "port": "443",
+            "network": "udp",
+        },
+        {
             "outboundTag": "proxy",
             "enabled": True,
-            "remarks": "Google代理",
-            "domain": ["geosite:google"],
+            "remarks": "Google与海外AI服务代理",
+            "domain": ["geosite:google", "geosite:category-ai-!cn"],
         },
         {
             "outboundTag": "proxy",
@@ -479,7 +554,7 @@ def build_template() -> dict:
                 "url": f"{RAW_BASE}/blacklist.json",
             },
         ],
-        "version": "Auto-v2",
+        "version": "Auto-v3",
     }
 
 
