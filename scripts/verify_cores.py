@@ -32,7 +32,6 @@ REQUIRED_GEOSITE_SRS = [
     "geosite-category-game-platforms-download@cn.srs",
     "geosite-category-public-tracker.srs",
     "geosite-category-ai-!cn.srs",
-    "geosite-youtube.srs",
     "geosite-google.srs",
     "geosite-private.srs",
     "geosite-geolocation-!cn.srs",
@@ -40,6 +39,39 @@ REQUIRED_GEOSITE_SRS = [
     "geosite-gfw.srs",
     "geosite-greatfire.srs",
 ]
+
+
+def check_v2rayn_tun_dns_safety() -> None:
+    """Guard against v2rayN SingboxDnsService turning port/network-scoped block+domain rules into DNS NXDOMAIN."""
+    presets = ["whitelist.json", "whitelist-noad.json", "global.json", "blacklist.json"]
+    forbidden_block_geosites = {
+        "geosite:google",
+        "geosite:youtube",
+        "geosite:github",
+        "geosite:geolocation-!cn",
+        "geosite:category-ai-!cn",
+        "geosite:gfw",
+        "geosite:greatfire",
+    }
+    for name in presets:
+        raw_rules = json.loads((ROOT / "v2rayN" / name).read_text(encoding="utf-8"))
+        for idx, r in enumerate(raw_rules):
+            if not r.get("enabled", True) or r.get("outboundTag") != "block":
+                continue
+            domains = r.get("domain") or []
+            if not domains:
+                continue
+            if r.get("port") or r.get("network"):
+                raise RuntimeError(
+                    f"{name}[{idx}] combines outboundTag=block + domain with port/network; "
+                    "v2rayN sing-box TUN turns this into unconditional DNS NXDOMAIN!"
+                )
+            overlap = set(domains) & forbidden_block_geosites
+            if overlap:
+                raise RuntimeError(
+                    f"{name}[{idx}] blocks normal overseas geosite {sorted(overlap)} unconditionally!"
+                )
+    print("[OK] v2rayN sing-box TUN DNS safety audit passed (no port/network block+domain NXDOMAIN trap)")
 
 
 def test_xray(xray_bin: Path, asset_dir: Path) -> None:
@@ -150,10 +182,9 @@ def test_singbox(singbox_bin: Path, srs_dir: Path) -> None:
                     "outbound": "direct",
                 },
                 {"rule_set": ["geosite-category-ads-all"], "action": "reject"},
-                {"rule_set": ["geosite-google", "geosite-youtube", "geosite-category-ai-!cn", "geosite-geolocation-!cn"], "network": "udp", "port": 443, "action": "reject"},
-                {"rule_set": ["geosite-google", "geosite-category-ai-!cn", "geosite-geolocation-!cn"], "outbound": "proxy"},
+                {"rule_set": ["geosite-google", "geosite-category-ai-!cn", "geosite-geolocation-!cn"], "network": ["tcp"], "outbound": "proxy"},
                 {"rule_set": ["geoip-private", "geoip-cn"], "outbound": "direct"},
-                {"network": "udp", "port": 443, "action": "reject"},
+                {"network": ["udp"], "port": [443], "action": "reject"},
             ],
             "final": "proxy",
         },
@@ -186,6 +217,7 @@ def main() -> None:
     parser.add_argument("--srs-dir", type=Path, required=True)
     args = parser.parse_args()
 
+    check_v2rayn_tun_dns_safety()
     test_xray(args.xray, args.asset_dir)
     test_singbox(args.singbox, args.srs_dir)
 

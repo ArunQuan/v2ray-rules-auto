@@ -149,13 +149,6 @@ CN_ACCELERATED_CDN_GEOSITES = [
     "domain:officecdn.microsoft.com",
 ]
 
-FOREIGN_QUIC_DOMAINS = [
-    "geosite:google",
-    "geosite:youtube",
-    "geosite:category-ai-!cn",
-    "geosite:geolocation-!cn",
-]
-
 
 def build_whitelist(
     *,
@@ -234,6 +227,15 @@ def build_whitelist(
         },
     ])
 
+    if not enable_ads:
+        rules.append({
+            "outboundTag": "proxy",
+            "enabled": True,
+            "remarks": "Google全部代理(TCP；避免geosite:cn误收的Google子域走直连，UDP443落底部阻断)",
+            "domain": ["geosite:google"],
+            "network": "tcp",
+        })
+
     # 国内全生态与大流量CDN直连：位于通用去广告与QUIC阻断之前，保证国内零误杀且完整保留国内HTTP/3加速
     rules.extend([
         {
@@ -270,27 +272,26 @@ def build_whitelist(
             "domain": ["geosite:category-ads-all"],
         })
 
-    # 仅阻断海外流量的UDP 443(QUIC)，防止代理通道UDP QoS断流；国内直连已在上方放行
+    # IMPORTANT (v2rayN sing-box TUN compatibility):
+    # Never attach `domain` to a port/network-scoped `block` rule — v2rayN's SingboxDnsService
+    # ignores port/network on block+domain rules and turns the entire domain list into DNS NXDOMAIN.
+    # Instead, route known overseas domains on TCP immediately to proxy; overseas UDP/443 falls
+    # through to the domainless UDP/443 block rule below (after geoip:cn), preserving CN QUIC while
+    # blocking overseas QUIC safely across both Xray and sing-box TUN modes.
     rules.extend([
         {
-            "outboundTag": "block",
-            "enabled": True,
-            "remarks": "阻断已知海外域名QUIC(UDP443)强制稳定TCP（不影响国内直连）",
-            "domain": FOREIGN_QUIC_DOMAINS,
-            "port": "443",
-            "network": "udp",
-        },
-        {
             "outboundTag": "proxy",
             "enabled": True,
-            "remarks": "Google与海外AI服务代理",
+            "remarks": "Google与海外AI服务代理(TCP；UDP443落入底部阻断防QUIC断流)",
             "domain": ["geosite:google", "geosite:category-ai-!cn"],
+            "network": "tcp",
         },
         {
             "outboundTag": "proxy",
             "enabled": True,
-            "remarks": "境外域名代理",
+            "remarks": "境外域名代理(TCP；UDP443落入底部阻断防QUIC断流)",
             "domain": ["geosite:geolocation-!cn"],
+            "network": "tcp",
         },
         # --- 以下为IP规则区（必须全部位于所有domain规则之后，避免IPOnDemand过早触发DNS解析）---
         {
@@ -314,7 +315,7 @@ def build_whitelist(
         {
             "outboundTag": "block",
             "enabled": True,
-            "remarks": "阻断未知海外流量QUIC(UDP443)强制稳定TCP",
+            "remarks": "阻断海外流量QUIC(UDP443)强制稳定TCP（不带domain，兼容v2rayN TUN）",
             "port": "443",
             "network": "udp",
         },
@@ -459,20 +460,6 @@ def build_blacklist(
             "domain": ["geosite:category-ads-all"],
         },
         {
-            "outboundTag": "block",
-            "enabled": True,
-            "remarks": "阻断被墙/海外代理域名QUIC(UDP443)",
-            "domain": [
-                "geosite:google",
-                "geosite:youtube",
-                "geosite:category-ai-!cn",
-                "geosite:gfw",
-                "geosite:greatfire",
-            ],
-            "port": "443",
-            "network": "udp",
-        },
-        {
             "outboundTag": "proxy",
             "enabled": True,
             "remarks": "Google与海外AI服务代理",
@@ -554,7 +541,7 @@ def build_template() -> dict:
                 "url": f"{RAW_BASE}/blacklist.json",
             },
         ],
-        "version": "Auto-v3",
+        "version": "Auto-v3.1",
     }
 
 

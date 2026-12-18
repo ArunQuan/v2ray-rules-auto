@@ -346,12 +346,16 @@ def main() -> None:
                 ("tv.apple.com", "proxy"),
                 ("guzzoni.apple.com", "proxy"),
                 ("podcasts.apple.com", "proxy"),
-                # Foreign sites, AI & Google CN redirect MUST go proxy
+                # Foreign sites, AI, GitHub full suite & Google CN redirect MUST go proxy
                 ("www.google.com", "proxy"),
                 ("www.google.cn", "proxy"),
                 ("chatgpt.com", "proxy"),
                 ("claude.ai", "proxy"),
                 ("github.com", "proxy"),
+                ("api.github.com", "proxy"),
+                ("raw.githubusercontent.com", "proxy"),
+                ("github.githubassets.com", "proxy"),
+                ("objects.githubusercontent.com", "proxy"),
                 ("www.tiktok.com", "proxy"),
                 ("www.youtube.com", "proxy"),
                 # IP & unknown-domain secondary routing
@@ -368,7 +372,10 @@ def main() -> None:
                 ("cn-ip-fallback-probe.unlisted-test-99173.com", "direct", "udp", 443),
                 ("www.youtube.com", "block", "udp", 443),
                 ("www.google.com", "block", "udp", 443),
+                ("github.com", "block", "udp", 443),
                 ("us-ip-fallback-probe.unlisted-test-99173.com", "block", "udp", 443),
+                # Overseas non-443 UDP (e.g. games/voice/Telegram) MUST still go proxy
+                ("us-ip-fallback-probe.unlisted-test-99173.com", "proxy", "udp", 5000),
             ],
         ),
         (
@@ -411,7 +418,6 @@ def main() -> None:
                 ("192.168.1.1", "direct"),
                 ("8.8.8.8", "proxy"),
                 ("p3-sign.douyinpic.com", "direct", "udp", 443),
-                ("www.youtube.com", "block", "udp", 443),
             ],
         ),
     ]

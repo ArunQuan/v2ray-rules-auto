@@ -97,20 +97,6 @@
     ]
   },
   {
-    "outboundTag": "block",
-    "enabled": true,
-    "remarks": "阻断被墙/海外代理域名QUIC(UDP443)",
-    "domain": [
-      "geosite:google",
-      "geosite:youtube",
-      "geosite:category-ai-!cn",
-      "geosite:gfw",
-      "geosite:greatfire"
-    ],
-    "port": "443",
-    "network": "udp"
-  },
-  {
     "outboundTag": "proxy",
     "enabled": true,
     "remarks": "Google与海外AI服务代理",

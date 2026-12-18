@@ -280,5 +280,5 @@ Write-Host ""
 Write-Host "================ 配置完成！最后只需点 1 下 ================" -ForegroundColor Green
 Write-Host "1. 重新打开 v2rayN；"
 Write-Host "2. 顶部点「设置 → 路由设置 → 左上角 一键导入规则集」；"
-Write-Host "3. 勾选「Auto-v3-智能分流（仅去国外广告）」（如列表存在旧版 Auto-v1/v2 可右键删除），点「确定」即可！"
+Write-Host "3. 勾选「Auto-v3.1-智能分流（仅去国外广告）」（如列表存在旧版 Auto-v1/v2/v3 可右键删除），点「确定」即可！"
 Write-Host "==========================================================" -ForegroundColor Green

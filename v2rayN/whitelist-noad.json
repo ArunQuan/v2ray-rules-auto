@@ -63,6 +63,15 @@
     ]
   },
   {
+    "outboundTag": "proxy",
+    "enabled": true,
+    "remarks": "Google全部代理(TCP；避免geosite:cn误收的Google子域走直连，UDP443落底部阻断)",
+    "domain": [
+      "geosite:google"
+    ],
+    "network": "tcp"
+  },
+  {
     "outboundTag": "direct",
     "enabled": true,
     "remarks": "国内域名直连（保留国内QUIC且零广告误杀）",
@@ -104,34 +113,23 @@
     ]
   },
   {
-    "outboundTag": "block",
-    "enabled": true,
-    "remarks": "阻断已知海外域名QUIC(UDP443)强制稳定TCP（不影响国内直连）",
-    "domain": [
-      "geosite:google",
-      "geosite:youtube",
-      "geosite:category-ai-!cn",
-      "geosite:geolocation-!cn"
-    ],
-    "port": "443",
-    "network": "udp"
-  },
-  {
     "outboundTag": "proxy",
     "enabled": true,
-    "remarks": "Google与海外AI服务代理",
+    "remarks": "Google与海外AI服务代理(TCP；UDP443落入底部阻断防QUIC断流)",
     "domain": [
       "geosite:google",
       "geosite:category-ai-!cn"
-    ]
+    ],
+    "network": "tcp"
   },
   {
     "outboundTag": "proxy",
     "enabled": true,
-    "remarks": "境外域名代理",
+    "remarks": "境外域名代理(TCP；UDP443落入底部阻断防QUIC断流)",
     "domain": [
       "geosite:geolocation-!cn"
-    ]
+    ],
+    "network": "tcp"
   },
   {
     "outboundTag": "direct",
@@ -194,7 +192,7 @@
   {
     "outboundTag": "block",
     "enabled": true,
-    "remarks": "阻断未知海外流量QUIC(UDP443)强制稳定TCP",
+    "remarks": "阻断海外流量QUIC(UDP443)强制稳定TCP（不带domain，兼容v2rayN TUN）",
     "port": "443",
     "network": "udp"
   },
