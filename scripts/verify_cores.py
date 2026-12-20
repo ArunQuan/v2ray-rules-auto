@@ -1,9 +1,16 @@
 #!/usr/bin/env python3
-"""Validate generated routing presets and .dat/.srs artifacts with real Xray and sing-box binaries."""
+"""Validate generated routing presets and .dat/.srs artifacts with real Xray and sing-box binaries.
+
+Includes a 1:1 reproduction of v2rayN 7.25.6 SingboxDnsService + SingboxRoutingService translation
+(dual DirectDNS + dual RemoteDNS + DirectExpectedIPs=geoip:cn + ParallelQuery + ServeStale +
+BlockAAAA + TUN mixed + IPIfNonMatch, in both real-IP and overseas FakeIP modes) so any v2rayN
+core-generation incompatibility is caught BEFORE release.
+"""
 
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import os
 import subprocess
@@ -17,6 +24,10 @@ REQUIRED_GEOIP_SRS = [
     "geoip-private.srs",
     "geoip-google.srs",
     "geoip-telegram.srs",
+    "geoip-facebook.srs",
+    "geoip-fastly.srs",
+    "geoip-netflix.srs",
+    "geoip-twitter.srs",
 ]
 
 REQUIRED_GEOSITE_SRS = [
@@ -35,14 +46,20 @@ REQUIRED_GEOSITE_SRS = [
     "geosite-google.srs",
     "geosite-private.srs",
     "geosite-geolocation-!cn.srs",
-    "geosite-category-ads-all.srs",
     "geosite-gfw.srs",
     "geosite-greatfire.srs",
 ]
 
 
+def _is_cn_region_geosite(entry: str) -> bool:
+    if not entry.startswith("geosite:"):
+        return False
+    g = entry[len("geosite:"):].lower()
+    return g == "cn" or g.endswith("-cn") or g.endswith("@cn")
+
+
 def check_v2rayn_tun_dns_safety() -> None:
-    """Guard against v2rayN SingboxDnsService turning port/network-scoped block+domain rules into DNS NXDOMAIN."""
+    """Guard against known v2rayN SingboxDnsService / SingboxRoutingService traps."""
     presets = ["whitelist.json", "whitelist-noad.json", "global.json", "blacklist.json"]
     forbidden_block_geosites = {
         "geosite:google",
@@ -56,16 +73,41 @@ def check_v2rayn_tun_dns_safety() -> None:
     for name in presets:
         raw_rules = json.loads((ROOT / "v2rayN" / name).read_text(encoding="utf-8"))
         for idx, r in enumerate(raw_rules):
-            if not r.get("enabled", True) or r.get("outboundTag") != "block":
+            if not r.get("enabled", True):
                 continue
+
+            # Guard 1: IPIfNonMatch whitelist presets must not contain an explicit 0-65535 catch-all rule
+            # (which would short-circuit Pass 1 before resolve + geoip:cn runs).
+            if name.startswith("whitelist") and r.get("port") == "0-65535" and not r.get("domain") and not r.get("ip"):
+                raise RuntimeError(
+                    f"{name}[{idx}] contains explicit 0-65535 catch-all rule that breaks IPIfNonMatch geoip:cn fallback; "
+                    "rely on template.json finalOutboundTag instead!"
+                )
+
             domains = r.get("domain") or []
-            if not domains:
+
+            # Guard 2: v2rayN 7.25.6 SingboxDnsService.cs bug: mixing cn-region geosites (cn/*-cn/*@cn)
+            # with non-region domains/geosites in a single direct rule causes duplicate evaluate tags under
+            # DirectExpectedIPs=geoip:cn + dual DirectDNS, crashing sing-box on startup!
+            if r.get("outboundTag") == "direct" and domains and r.get("ruleType") != 1:
+                reg = [d for d in domains if _is_cn_region_geosite(d)]
+                non_reg = [d for d in domains if not _is_cn_region_geosite(d)]
+                if reg and non_reg:
+                    raise RuntimeError(
+                        f"{name}[{idx}] mixes CN-region geosite {reg} with non-region entries {non_reg} in one direct rule! "
+                        "v2rayN SingboxDnsService splits this with duplicate item.Id and crashes sing-box with 'duplicate evaluate tag'."
+                    )
+
+            if r.get("outboundTag") != "block" or not domains:
                 continue
+
+            # Guard 3: Never combine block+domain with port/network (SingboxDnsService ignores port/network).
             if r.get("port") or r.get("network"):
                 raise RuntimeError(
                     f"{name}[{idx}] combines outboundTag=block + domain with port/network; "
                     "v2rayN sing-box TUN turns this into unconditional DNS NXDOMAIN!"
                 )
+            # Guard 4: Every block+domain rule must set ruleType=1 (ERuleType.Routing) to avoid 11.2s Windows NXDOMAIN stall.
             if r.get("ruleType") != 1:
                 raise RuntimeError(
                     f"{name}[{idx}] outboundTag=block + domain must set ruleType=1 (ERuleType.Routing) "
@@ -93,15 +135,20 @@ def check_v2rayn_tun_dns_safety() -> None:
             ):
                 if protected in domains:
                     raise RuntimeError(f"{name}[{idx}] leaked protected e-commerce/analytics domain: {protected}")
-    print("[OK] v2rayN sing-box TUN DNS & zero-false-positive strict-ad safety audit passed")
+    print("[OK] v2rayN sing-box TUN DNS, duplicate-tag guard & zero-false-positive strict-ad audit passed")
 
 
 def test_xray(xray_bin: Path, asset_dir: Path) -> None:
-    presets = ["whitelist.json", "whitelist-noad.json", "global.json", "blacklist.json"]
+    presets = [
+        ("whitelist.json", "IPIfNonMatch"),
+        ("whitelist-noad.json", "IPIfNonMatch"),
+        ("global.json", "AsIs"),
+        ("blacklist.json", "AsIs"),
+    ]
     env = os.environ.copy()
     env["XRAY_LOCATION_ASSET"] = str(asset_dir.resolve())
 
-    for name in presets:
+    for name, strategy in presets:
         raw_rules = json.loads((ROOT / "v2rayN" / name).read_text(encoding="utf-8"))
         xray_rules = []
         for r in raw_rules:
@@ -124,7 +171,7 @@ def test_xray(xray_bin: Path, asset_dir: Path) -> None:
                 {"tag": "block", "protocol": "blackhole"},
             ],
             "routing": {
-                "domainStrategy": "IPOnDemand" if name.startswith("whitelist") else "AsIs",
+                "domainStrategy": strategy,
                 "rules": xray_rules,
             },
         }
@@ -143,9 +190,204 @@ def test_xray(xray_bin: Path, asset_dir: Path) -> None:
                 raise RuntimeError(
                     f"Xray config test failed for {name}:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
                 )
-            print(f"[OK] Xray validated {name}")
+            print(f"[OK] Xray validated {name} ({strategy})")
         finally:
             cfg_path.unlink(missing_ok=True)
+
+
+def _parse_v2_domains_to_sbox(domains: list[str]) -> dict:
+    rule: dict = {}
+    for d in domains:
+        if d.startswith("#") or d.startswith("ext:") or d.startswith("ext-domain:"):
+            continue
+        if d.startswith("geosite:"):
+            rule.setdefault("rule_set", []).append("geosite-" + d[len("geosite:"):])
+        elif d.startswith("domain:"):
+            rule.setdefault("domain_suffix", []).append(d[len("domain:"):])
+        elif d.startswith("full:"):
+            rule.setdefault("domain", []).append(d[len("full:"):])
+        elif d.startswith("regexp:"):
+            rule.setdefault("domain_regex", []).append(d[len("regexp:"):])
+        elif d.startswith("keyword:"):
+            rule.setdefault("domain_keyword", []).append(d[len("keyword:"):])
+        else:
+            rule.setdefault("domain_keyword", []).append(d)
+    return rule
+
+
+def _parse_v2_ips_to_sbox(ips: list[str]) -> dict:
+    rule: dict = {}
+    for ip in ips:
+        if ip.startswith("ext:") or ip.startswith("ext-ip:"):
+            continue
+        if ip == "geoip:private":
+            rule["ip_is_private"] = True
+        elif ip.startswith("geoip:"):
+            rule.setdefault("rule_set", []).append("geoip-" + ip[len("geoip:"):])
+        else:
+            rule.setdefault("ip_cidr", []).append(ip)
+    return rule
+
+
+def _build_parallel_dns_rules(rule: dict, item_id: str, dns_tags: list[str], *, speculative: bool = False, respond_rule_set: list[str] | None = None) -> list[dict]:
+    evals = []
+    resps = []
+    for tag in dns_tags:
+        er = copy.deepcopy(rule)
+        er["action"] = "evaluate"
+        er["server"] = tag
+        etag = f"{tag}-{item_id}"
+        er["tag"] = etag
+        if speculative:
+            er["speculative"] = True
+        evals.append(er)
+        rr: dict = {"action": "respond", "match_response": etag, "race": True}
+        if respond_rule_set:
+            rr["rule_set"] = list(respond_rule_set)
+        resps.append(rr)
+    return evals + resps
+
+
+def _translate_preset_like_v2rayn(
+    raw_rules: list[dict],
+    *,
+    domain_strategy: str,
+    final_tag: str,
+    rule_sets: list[dict],
+    fakeip: bool,
+) -> dict:
+    """1:1 mirror of v2rayN 7.25.6 SingboxDnsService + SingboxRoutingService under Auto-v4.1 settings."""
+    direct_tags = ["direct-dns-1", "direct-dns-2"]
+    remote_tags = ["remote-dns-1", "remote-dns-2"]
+    dns_servers: list[dict] = [
+        {"type": "udp", "tag": "local-local", "server": "223.5.5.5"},
+        {"type": "tcp", "tag": "remote-dns-1", "server": "1.1.1.1", "detour": "proxy", "domain_resolver": "local-local"},
+        {"type": "tcp", "tag": "remote-dns-2", "server": "8.8.8.8", "detour": "proxy", "domain_resolver": "local-local"},
+        {"type": "udp", "tag": "direct-dns-1", "server": "223.5.5.5", "domain_resolver": "local-local"},
+        {"type": "udp", "tag": "direct-dns-2", "server": "119.29.29.29", "domain_resolver": "local-local"},
+    ]
+    if fakeip:
+        dns_servers.append({"type": "fakeip", "tag": "fakeip", "inet4_range": "198.18.0.0/15"})
+
+    dns_rules: list[dict] = [
+        {"action": "predefined", "rcode": "NOERROR", "query_type": [28]},  # BlockAAAAQuery=true
+    ]
+    route_rules: list[dict] = [
+        {"action": "sniff"},
+        {"type": "logical", "mode": "or", "rules": [{"port": [53]}, {"protocol": ["dns"]}], "action": "hijack-dns"},
+    ]
+    if domain_strategy == "IPOnDemand":
+        route_rules.append({"action": "resolve"})
+
+    ip_route_rules: list[dict] = []
+
+    for idx, r in enumerate(raw_rules):
+        if not r.get("enabled", True):
+            continue
+        item_id = f"rule{idx}"
+        outbound = r["outboundTag"]
+        rule_type = r.get("ruleType", 0)
+
+        # --- DNS rules (mirrors SingboxDnsService.cs lines 341-440) ---
+        domains = r.get("domain") or []
+        if domains and rule_type != 1:
+            drule = _parse_v2_domains_to_sbox(domains)
+            if drule:
+                if outbound == "direct":
+                    rs_list = drule.get("rule_set") or []
+                    reg_rs = [x for x in rs_list if x == "geosite-cn" or x.endswith("-cn") or x.endswith("@cn")]
+                    rule4_expected = None
+                    if reg_rs:
+                        leftover_rs = [x for x in rs_list if x not in reg_rs]
+                        if leftover_rs:
+                            drule["rule_set"] = leftover_rs
+                        else:
+                            drule.pop("rule_set", None)
+                        rule4_expected = copy.deepcopy(drule)
+                        rule4_expected["rule_set"] = reg_rs
+                    if drule:
+                        dns_rules.extend(_build_parallel_dns_rules(drule, item_id, direct_tags))
+                    if rule4_expected is not None:
+                        dns_rules.extend(_build_parallel_dns_rules(rule4_expected, item_id, direct_tags, respond_rule_set=["geoip-cn"]))
+                        dns_rules.extend(_build_parallel_dns_rules(rule4_expected, item_id, remote_tags, speculative=True))
+                elif outbound == "block":
+                    drule["action"] = "predefined"
+                    drule["rcode"] = "NXDOMAIN"
+                    dns_rules.append(drule)
+                else:
+                    if fakeip:
+                        fr = copy.deepcopy(drule)
+                        fr["server"] = "fakeip"
+                        fr["query_type"] = [1, 28]
+                        fr["rewrite_ttl"] = 1
+                        dns_rules.append(fr)
+                    dns_rules.extend(_build_parallel_dns_rules(drule, item_id, remote_tags))
+
+        # --- Route rules (mirrors SingboxRoutingService.cs) ---
+        if rule_type != 2:
+            srule: dict = {}
+            if domains:
+                srule.update(_parse_v2_domains_to_sbox(domains))
+            if r.get("ip"):
+                srule.update(_parse_v2_ips_to_sbox(r["ip"]))
+            if r.get("protocol"):
+                srule["protocol"] = list(r["protocol"])
+            if r.get("network"):
+                srule["network"] = [n.strip() for n in r["network"].split(",") if n.strip()]
+            if r.get("port"):
+                ports = []
+                port_ranges = []
+                for p in str(r["port"]).split(","):
+                    p = p.strip()
+                    if "-" in p:
+                        port_ranges.append(p.replace("-", ":"))
+                    elif p:
+                        ports.append(int(p))
+                if ports:
+                    srule["port"] = ports
+                if port_ranges:
+                    srule["port_range"] = port_ranges
+            if outbound == "block":
+                srule["action"] = "reject"
+            else:
+                srule["outbound"] = outbound
+            if srule:
+                route_rules.append(srule)
+                if r.get("ip"):
+                    ip_route_rules.append(copy.deepcopy(srule))
+
+    if domain_strategy == "IPIfNonMatch":
+        route_rules.append({"action": "resolve"})
+        route_rules.extend(ip_route_rules)
+
+    use_direct_dns = final_tag == "direct"
+    if (not use_direct_dns) and fakeip:
+        dns_rules.append({"server": "fakeip", "query_type": [1, 28], "rewrite_ttl": 1})
+    dns_rules.extend(_build_parallel_dns_rules({}, "final", direct_tags if use_direct_dns else remote_tags))
+
+    return {
+        "log": {"level": "warn"},
+        "dns": {
+            "servers": dns_servers,
+            "rules": dns_rules,
+            "final": "direct-dns-1" if use_direct_dns else "remote-dns-1",
+            "optimistic": True,
+        },
+        "inbounds": [
+            {"type": "tun", "tag": "tun", "interface_name": "tun0", "address": ["172.18.0.1/30"], "stack": "mixed", "auto_route": True, "strict_route": True}
+        ],
+        "outbounds": [
+            {"type": "direct", "tag": "direct"},
+            {"type": "socks", "tag": "proxy", "server": "127.0.0.1", "server_port": 10808},
+        ],
+        "route": {
+            "auto_detect_interface": True,
+            "default_domain_resolver": "direct-dns-1",
+            "rule_set": rule_sets,
+            "rules": route_rules,
+            "final": final_tag,
+        },
+    }
 
 
 def test_singbox(singbox_bin: Path, srs_dir: Path) -> None:
@@ -175,59 +417,43 @@ def test_singbox(singbox_bin: Path, srs_dir: Path) -> None:
             "path": str(fpath.resolve()),
         })
 
-    cfg = {
-        "log": {"level": "warn"},
-        "inbounds": [
-            {"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 10809}
-        ],
-        "outbounds": [
-            {"type": "direct", "tag": "direct"},
-            {"type": "direct", "tag": "proxy"},
-        ],
-        "route": {
-            "rule_set": rule_sets,
-            "rules": [
-                {"protocol": "bittorrent", "outbound": "direct"},
-                {"rule_set": ["geosite-apple-tvplus", "geosite-apple-intelligence", "geosite-icloudprivaterelay"], "outbound": "proxy"},
-                {
-                    "rule_set": [
-                        "geosite-private",
-                        "geosite-cn",
-                        "geosite-tld-cn",
-                        "geosite-category-games@cn",
-                        "geosite-steam@cn",
-                        "geosite-category-game-platforms-download@cn",
-                        "geosite-category-public-tracker",
-                        "geosite-microsoft@cn",
-                        "geosite-apple-cn",
-                    ],
-                    "outbound": "direct",
-                },
-                {"rule_set": ["geosite-google", "geosite-category-ai-!cn", "geosite-geolocation-!cn"], "network": ["tcp"], "outbound": "proxy"},
-                {"rule_set": ["geoip-private", "geoip-cn"], "outbound": "direct"},
-                {"network": ["udp"], "port": [443], "action": "reject"},
-            ],
-            "final": "proxy",
-        },
-    }
-
-    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as tf:
-        json.dump(cfg, tf, ensure_ascii=False, indent=2)
-        cfg_path = Path(tf.name)
-    try:
-        res = subprocess.run(
-            [str(singbox_bin), "check", "-c", str(cfg_path)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if res.returncode != 0:
-            raise RuntimeError(
-                f"sing-box check failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    presets = [
+        ("whitelist.json", "IPIfNonMatch", "proxy"),
+        ("whitelist-noad.json", "IPIfNonMatch", "proxy"),
+        ("global.json", "AsIs", "proxy"),
+        ("blacklist.json", "AsIs", "direct"),
+    ]
+    checked = 0
+    for name, strategy, final_tag in presets:
+        raw_rules = json.loads((ROOT / "v2rayN" / name).read_text(encoding="utf-8"))
+        for fakeip in (False, True):
+            cfg = _translate_preset_like_v2rayn(
+                raw_rules,
+                domain_strategy=strategy,
+                final_tag=final_tag,
+                rule_sets=rule_sets,
+                fakeip=fakeip,
             )
-        print(f"[OK] sing-box validated {len(rule_sets)} core .srs rule-sets")
-    finally:
-        cfg_path.unlink(missing_ok=True)
+            with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as tf:
+                json.dump(cfg, tf, ensure_ascii=False, indent=2)
+                cfg_path = Path(tf.name)
+            try:
+                res = subprocess.run(
+                    [str(singbox_bin), "check", "-c", str(cfg_path)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if res.returncode != 0:
+                    mode = "FakeIP" if fakeip else "RealIP"
+                    raise RuntimeError(
+                        f"sing-box check failed for v2rayN-translated {name} ({strategy}/{mode}):\n"
+                        f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+                    )
+                checked += 1
+            finally:
+                cfg_path.unlink(missing_ok=True)
+    print(f"[OK] sing-box validated {checked} full v2rayN-translated TUN configs (4 presets x RealIP/FakeIP) & {len(rule_sets)} .srs rule-sets")
 
 
 def main() -> None:

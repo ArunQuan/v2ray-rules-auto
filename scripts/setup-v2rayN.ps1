@@ -1,19 +1,19 @@
-﻿<#
+<#
 .SYNOPSIS
-    一键自动配置 v2rayN 使用 ArunQuan/v2ray-rules-auto 国内外智能分流规则。
+    One-click v2rayN ultra-low-latency setup for ArunQuan/v2ray-rules-auto (Auto-v4).
 .DESCRIPTION
-    纯 Windows PowerShell 5.1+ 原生实现，无需安装 Python/Git/任何第三方组件：
-    1. 自动定位 v2rayN 目录（优先检测当前/常见路径，找不到时弹出文件夹选择框）；
-    2. 修改前自动备份原 guiNConfig.json（绝不修改你的节点与订阅数据库）；
-    3. 自动写入 Geo(.dat) / sing-box(.srs) / 路由规则模板三个来源地址（兼容 v2rayN v6 与 v7 全版本）；
-    4. 自动开启 24 小时定时更新 Geo 文件、设置域名策略 IPOnDemand 与防泄露简易 DNS；
-    5. 自动下载最新 geoip.dat / geosite.dat 并完成 SHA-256 哈希校验。
+    Pure Windows PowerShell 5.1+ native script (100% ASCII, no BOM, safe for both `irm | iex` and local execution):
+    1. Auto-locates v2rayN folder (running process, common folders, or folder picker);
+    2. Backs up existing guiNConfig.json before editing (never touches your proxy nodes or subscriptions);
+    3. Writes Geo (.dat) / sing-box (.srs) / Auto-v4 routing template URLs into ConstItem & 24h auto-update in GuiItem;
+    4. Configures ultra-low-latency DNS (dual bare-UDP domestic + encrypted-tunnel TCP-53 remote + geoip:cn fallback + BlockAAAA + ServeStale + ParallelQuery) and upgrades TUN stack gvisor -> mixed;
+    5. Downloads latest geoip.dat / geosite.dat with SHA-256 verification.
 .EXAMPLE
-    .\setup-v2rayN.ps1
+    irm https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/scripts/setup-v2rayN.ps1 | iex
 .EXAMPLE
-    .\setup-v2rayN.ps1 -V2rayNDir "D:\Tools\v2rayN" -Proxy "http://127.0.0.1:10808"
+    & ([scriptblock]::Create((irm https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/scripts/setup-v2rayN.ps1))) -UltraFastFakeIP
 .EXAMPLE
-    .\setup-v2rayN.ps1 -DryRun
+    .\setup-v2rayN.ps1 -V2rayNDir "D:\v2rayN-windows-64" -DryRun
 #>
 [CmdletBinding()]
 param(
@@ -44,7 +44,7 @@ function Find-V2rayNDir {
         $resolved = (Resolve-Path -Path $Hint -ErrorAction Stop).Path
         if (Test-Path (Join-Path $resolved "v2rayN.exe")) { return $resolved }
         if (Test-Path (Join-Path $resolved "guiConfigs\guiNConfig.json")) { return $resolved }
-        throw "指定目录未找到 v2rayN.exe 或 guiConfigs\guiNConfig.json：$resolved"
+        throw "v2rayN.exe or guiConfigs\guiNConfig.json not found in: $resolved"
     }
 
     # 1. Check currently running v2rayN process path first
@@ -56,12 +56,15 @@ function Find-V2rayNDir {
         } catch {}
     }
 
-    # 2. Scan common directories (shallow, fast)
+    # 2. Scan common directories (shallow, fast; include drive roots for folders like D:\v2rayN-windows-64)
     $candidates = @(
         (Get-Location).Path,
         $PSScriptRoot,
         (Join-Path $env:USERPROFILE "Desktop"),
         (Join-Path $env:USERPROFILE "Downloads"),
+        "C:\",
+        "D:\",
+        "E:\",
         "C:\v2rayN",
         "D:\v2rayN",
         "C:\Tools",
@@ -80,19 +83,19 @@ function Find-V2rayNDir {
     }
 
     # 3. Fallback: Windows folder browser dialog
-    Write-Info "未在常见位置自动找到 v2rayN，请在弹出窗口中选择你的 v2rayN 文件夹..."
+    Write-Info "v2rayN folder not found automatically. Please select your v2rayN folder..."
     Add-Type -AssemblyName System.Windows.Forms
     $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
-    $dialog.Description = "请选择 v2rayN 所在文件夹（包含 v2rayN.exe）"
+    $dialog.Description = "Select your v2rayN directory (containing v2rayN.exe)"
     $dialog.ShowNewFolderButton = $false
     if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
         $picked = $dialog.SelectedPath
         if ((Test-Path (Join-Path $picked "v2rayN.exe")) -or (Test-Path (Join-Path $picked "guiConfigs"))) {
             return $picked
         }
-        throw "所选目录未找到 v2rayN.exe 或 guiConfigs：$picked"
+        throw "Selected directory does not contain v2rayN.exe or guiConfigs: $picked"
     }
-    throw "未选择 v2rayN 目录，已取消操作。"
+    throw "No v2rayN directory selected. Cancelled."
 }
 
 function Set-JsonProp {
@@ -155,11 +158,11 @@ function Resolve-GeoTargetDir {
 
 Write-Host ""
 Write-Host "=====================================================" -ForegroundColor Magenta
-Write-Host "   v2rayN 一键智能分流配置工具 (ArunQuan/v2ray-rules-auto)" -ForegroundColor Magenta
+Write-Host "  v2rayN Auto-v4 Setup Tool (ArunQuan/v2ray-rules-auto)" -ForegroundColor Magenta
 Write-Host "=====================================================" -ForegroundColor Magenta
 
 $targetDir = Find-V2rayNDir -Hint $V2rayNDir
-Write-Ok "已定位 v2rayN 目录：$targetDir"
+Write-Ok "Detected v2rayN directory: $targetDir"
 
 # Check if v2rayN from this target directory is currently running (v2rayN overwrites guiNConfig.json on exit!)
 $v2Procs = Get-Process -Name "v2rayN" -ErrorAction SilentlyContinue | Where-Object {
@@ -169,21 +172,21 @@ $v2Procs = Get-Process -Name "v2rayN" -ErrorAction SilentlyContinue | Where-Obje
     } catch { $true }
 }
 if ($v2Procs -and -not $DryRun) {
-    Write-Warn "检测到该目录下的 v2rayN 正在运行！若直接修改，v2rayN 退出时会覆盖你的修改。"
-    $ans = Read-Host "是否由脚本现在自动关闭 v2rayN 并继续？输入 Y 确认，其他键取消"
+    Write-Warn "v2rayN is currently running from this folder (it overwrites guiNConfig.json when exiting)."
+    $ans = Read-Host "Close running v2rayN now and continue? Type Y to confirm, any other key to cancel"
     if ($ans -notin @("Y", "y")) {
-        Write-Warn "请先手动右键托盘图标「退出 v2rayN」，再重新运行本脚本。"
-        exit 0
+        Write-Warn "Cancelled. Please exit v2rayN from system tray first, then run again."
+        return
     }
     $v2Procs | Stop-Process -Force
     Start-Sleep -Seconds 2
-    Write-Ok "已关闭 v2rayN 进程。"
+    Write-Ok "Stopped running v2rayN process."
 }
 
 $configDir = Join-Path $targetDir "guiConfigs"
 $configPath = Join-Path $configDir "guiNConfig.json"
 if (-not (Test-Path $configPath)) {
-    throw "未找到 $configPath。请先启动并退出一次 v2rayN 让它初始化基础配置文件后再运行本脚本。"
+    throw "Not found: $configPath. Launch and close v2rayN once first so it initializes guiNConfig.json."
 }
 
 # Read and patch guiNConfig.json
@@ -191,8 +194,10 @@ $rawJson = [System.IO.File]::ReadAllText($configPath, [System.Text.Encoding]::UT
 $cfg = $rawJson | ConvertFrom-Json
 
 # 1. Routing strategy (RoutingBasicItem)
+# IPIfNonMatch matches all known CN/overseas/ad domain rules with 0 pre-routing resolve wait
+# and only runs resolve + geoip:cn for truly unlisted domains (matching/beating default v2rayN speed).
 $routingBasic = Ensure-SubObject -Parent $cfg -Name "RoutingBasicItem"
-Set-JsonProp -Obj $routingBasic -Name "DomainStrategy" -Value "IPOnDemand"
+Set-JsonProp -Obj $routingBasic -Name "DomainStrategy" -Value "IPIfNonMatch"
 Set-JsonProp -Obj $routingBasic -Name "DomainStrategy4Singbox" -Value ""
 
 # 2. Geo / SRS / Template source URLs (ConstItem) & auto-update interval (GuiItem)
@@ -205,8 +210,8 @@ $guiItem = Ensure-SubObject -Parent $cfg -Name "GuiItem"
 Set-JsonProp -Obj $guiItem -Name "AutoUpdateInterval" -Value 24
 
 # 3. Ultra-low-latency & anti-leak SimpleDNSItem
-# - DirectDNS: pure dual UDP (AliDNS + DNSPod, 3-15ms, skips DoH TLS handshake) + geoip:cn anti-pollution fallback
-# - RemoteDNS: pure dual TCP-53 inside encrypted proxy tunnel (0 nested DoH TLS/H2 overhead, works without proxy UDP)
+# - DirectDNS: dual bare UDP (AliDNS + DNSPod, 3-15ms, skips DoH TLS handshake) + geoip:cn anti-pollution fallback
+# - RemoteDNS: dual bare TCP-53 inside encrypted proxy tunnel (0 nested DoH TLS/H2 overhead, works without proxy UDP)
 $simpleDns = Ensure-SubObject -Parent $cfg -Name "SimpleDNSItem"
 Set-JsonProp -Obj $simpleDns -Name "DirectDNS" -Value "223.5.5.5,119.29.29.29"
 Set-JsonProp -Obj $simpleDns -Name "RemoteDNS" -Value "tcp://1.1.1.1,tcp://8.8.8.8"
@@ -230,49 +235,49 @@ if ($null -ne $cfg.PSObject.Properties["TunModeItem"] -and $null -ne $cfg.TunMod
     }
 }
 
-Write-Info "即将写入以下核心配置："
+Write-Info "Applying the following Auto-v4 settings:"
 Write-Host "  - ConstItem.GeoSourceUrl                : $GeoSourceUrl"
 Write-Host "  - ConstItem.SrsSourceUrl                : $SrsSourceUrl"
 Write-Host "  - ConstItem.RouteRulesTemplateSourceUrl : $TemplateSourceUrl"
-Write-Host "  - GuiItem.AutoUpdateInterval            : 24 小时"
-Write-Host "  - RoutingBasicItem.DomainStrategy       : IPOnDemand (sing-box 留空)"
-Write-Host "  - SimpleDNSItem.DirectDNS               : 223.5.5.5,119.29.29.29 (国内双路裸UDP竞速，省DoH握手)"
-Write-Host "  - SimpleDNSItem.RemoteDNS               : tcp://1.1.1.1,tcp://8.8.8.8 (加密隧道内裸TCP53，零套娃TLS)"
+Write-Host "  - GuiItem.AutoUpdateInterval            : 24h"
+Write-Host "  - RoutingBasicItem.DomainStrategy       : IPIfNonMatch (0 pre-routing resolve wait)"
+Write-Host "  - SimpleDNSItem.DirectDNS               : 223.5.5.5,119.29.29.29 (fast dual UDP)"
+Write-Host "  - SimpleDNSItem.RemoteDNS               : tcp://1.1.1.1,tcp://8.8.8.8 (in-tunnel TCP-53)"
 Write-Host "  - SimpleDNSItem.BootstrapDNS            : 223.5.5.5"
-Write-Host "  - SimpleDNSItem.DirectExpectedIPs       : geoip:cn (直连防污染自动回退)"
-Write-Host "  - SimpleDNSItem.BlockAAAAQuery          : true (禁无用IPv6查询，海外DNS耗时减半)"
-Write-Host "  - SimpleDNSItem.ServeStale              : true (乐观DNS缓存，0.2ms瞬返+后台刷新)"
-Write-Host "  - SimpleDNSItem.ParallelQuery           : true (双DNS并行竞速)"
+Write-Host "  - SimpleDNSItem.DirectExpectedIPs       : geoip:cn (anti-pollution fallback)"
+Write-Host "  - SimpleDNSItem.BlockAAAAQuery          : true (skip unused IPv6 queries)"
+Write-Host "  - SimpleDNSItem.ServeStale              : true (0.2ms optimistic DNS cache)"
+Write-Host "  - SimpleDNSItem.ParallelQuery           : true (parallel DNS race)"
 if ($UltraFastFakeIP) {
-    Write-Host "  - SimpleDNSItem.FakeIP                  : true (GlobalFakeIp=false，海外抢单首包DNS降至0.1ms)"
+    Write-Host "  - SimpleDNSItem.FakeIP                  : true (GlobalFakeIp=false, 0.1ms overseas DNS)"
 }
 if ($tunUpgraded) {
-    Write-Host "  - TunModeItem.Stack                     : gvisor -> mixed (Windows原生内核TCP协议栈提速)"
+    Write-Host "  - TunModeItem.Stack                     : gvisor -> mixed (native kernel TCP stack)"
 }
 
 $geoDir = Resolve-GeoTargetDir -RootDir $targetDir
-Write-Info "Geo 数据文件目标目录：$geoDir"
+Write-Info "Geo data directory: $geoDir"
 
 if ($DryRun) {
-    Write-Ok "[DryRun] 预览完成，未修改任何本地文件。"
-    exit 0
+    Write-Ok "[DryRun] Preview complete. No files were modified."
+    return
 }
 
 # Backup original guiNConfig.json
 $ts = Get-Date -Format "yyyyMMdd-HHmmss"
 $bakPath = "$configPath.bak.$ts"
 Copy-Item -Path $configPath -Destination $bakPath -Force
-Write-Ok "已备份原配置文件：$bakPath"
+Write-Ok "Backed up original config: $bakPath"
 
 # Write updated JSON (UTF-8 without BOM)
 $updatedJson = $cfg | ConvertTo-Json -Depth 20
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllText($configPath, $updatedJson + "`n", $utf8NoBom)
-Write-Ok "已写入新配置到：$configPath"
+Write-Ok "Saved updated config: $configPath"
 
 # Download & verify latest geoip.dat and geosite.dat
 if (-not $SkipGeoDownload) {
-    Write-Info "正在下载最新 geoip.dat 与 geosite.dat 并校验 SHA-256..."
+    Write-Info "Downloading latest geoip.dat & geosite.dat with SHA-256 verification..."
     $tmpDir = Join-Path $env:TEMP "v2ray-rules-auto-$ts"
     New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
     try {
@@ -285,22 +290,22 @@ if (-not $SkipGeoDownload) {
             $expectedHash = ((Get-Content -Path $shaTmp -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
             $actualHash = (Get-FileHash -Path $datTmp -Algorithm SHA256).Hash.ToLowerInvariant()
             if ($actualHash -ne $expectedHash) {
-                throw "$fname SHA-256 校验失败！期望 $expectedHash，实际 $actualHash"
+                throw "$fname SHA-256 mismatch! expected=$expectedHash actual=$actualHash"
             }
             Copy-Item -Path $datTmp -Destination (Join-Path $geoDir $fname) -Force
-            Write-Ok "已更新并校验通过：$fname"
+            Write-Ok "Verified and updated: $fname"
         }
     } catch {
-        Write-Warn "下载最新 Geo 文件失败（可能是直连 GitHub 较慢）：$($_.Exception.Message)"
-        Write-Warn "配置已全部写好！你打开 v2rayN 后点击「帮助 → 检查更新」并勾选「通过代理更新」即可自动补下 GeoFiles。"
+        Write-Warn "Geo file download failed (GitHub direct access may be slow): $($_.Exception.Message)"
+        Write-Warn "Config is already saved! Launch v2rayN and update GeoFiles via Help -> Check for updates (with proxy)."
     } finally {
         Remove-Item -Path $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
 
 Write-Host ""
-Write-Host "================ 配置完成！最后只需点 1 下 ================" -ForegroundColor Green
-Write-Host "1. 重新打开 v2rayN；"
-Write-Host "2. 顶部点「设置 → 路由设置 → 左上角 一键导入规则集」；"
-Write-Host "3. 勾选「Auto-v4-智能分流（国内外精准去广告·极速）」或「Auto-v4-智能分流（无去广告·极限低延迟）」（旧版可右键删除），点「确定」即可！"
-Write-Host "==========================================================" -ForegroundColor Green
+Write-Host "================ Done! Final Step in v2rayN ================" -ForegroundColor Green
+Write-Host "1. Re-open v2rayN;"
+Write-Host "2. Settings -> Routing Setting -> Import rulesets (top-left);"
+Write-Host "3. Select the 'Auto-v4.1' smart routing preset (adblock or noad) and click Confirm!"
+Write-Host "============================================================" -ForegroundColor Green

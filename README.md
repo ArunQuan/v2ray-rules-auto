@@ -2,7 +2,7 @@
 
 自托管的 **v2rayN / v2rayNG / Xray / sing-box** 全自动国内外分流规则仓库，每日自动同步权威上游并经真实双核校验后发布。
 
-## 分流逻辑（Auto-v4 极限低延迟 + 国内外精准纯广告）
+## 分流逻辑（Auto-v4.1 极限低延迟 + 国内外精准纯广告）
 
 - **国内外确定纯广告精准拦截（零下单/支付/图片/统计误杀、零 Windows 11s 转圈）**：
   - 彻底淘汰臃肿且误杀严重的 2.07 MB `geosite:category-ads-all`；改用 **AWAvenue 秋风 `Only.Ads`（仅纯广告）+ 精选纯海外广告投放网络**，经电商/支付/验证码/图片 CDN/页面分析硬白名单清洗（仅 ~650 条 / ~18 KB）；
@@ -10,7 +10,7 @@
 - **极限低延迟 DNS & TUN 调优**：
   - 国内直连用 `223.5.5.5,119.29.29.29` 并行裸 UDP（3~15 ms，省 DoH 握手）+ `DirectExpectedIPs=geoip:cn` 防污染回退；
   - 海外走代理加密隧道内裸 TCP 53（`tcp://1.1.1.1,tcp://8.8.8.8`），零套娃 TLS 握手、不依赖节点 UDP 转发；
-  - 开启 `BlockAAAAQuery` + `ServeStale`（乐观缓存 0.2 ms 瞬返）+ `ParallelQuery`（双 DNS 竞速）+ TUN `mixed` 内核 TCP 栈；海外抢单还可在脚本加 `-UltraFastFakeIP` 将海外首包 DNS 压到 `0.1 ms`。
+  - 开启 `IPIfNonMatch`（已知国内外与纯广告零前置 resolve 等待，未知域名才按 `geoip:cn` 二次判断）+ `BlockAAAAQuery` + `ServeStale`（乐观缓存 0.2 ms 瞬返）+ `ParallelQuery`（双 DNS 竞速）+ TUN `mixed` 内核 TCP 栈；海外抢单还可在脚本加 `-UltraFastFakeIP` 将海外首包 DNS 压到 `0.1 ms`。
 - **大流量直连保护 & 选择性 QUIC**：
   - `BitTorrent` 与 `geosite:category-public-tracker` 强制直连；`geosite:cn` / `.cn` / `apple-cn` / `microsoft@cn` / `steam@cn` / `category-games@cn` / `category-game-platforms-download@cn` 直连并完整保留国内 HTTP/3 QUIC；
   - 仅对海外流量阻断 UDP/443，强制稳定 TCP；苹果双账号（Apple TV+ / Intelligence / News / 外区播客走代理，常规 App Store / iCloud 走国内直连）与未知域名 `geoip:cn` 二次判断全部保留。
@@ -27,7 +27,7 @@ irm https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/scripts/set
 
 > - 如果想**先只读预览**不改动任何文件，把命令最后加上 `-DryRun` 即可。
 > - 如果直连 GitHub 下载 Geo 文件慢，可指定代理端口，例如加上 `-Proxy "http://127.0.0.1:10808"`。
-> - **脚本跑完后最后只需点 1 下**：重新打开 v2rayN → **设置 → 路由设置 → 左上角「一键导入规则集」** → 勾选 **`Auto-v4-智能分流（国内外精准去广告·极速）`** 或 **`Auto-v4-智能分流（无去广告·极限低延迟）`**（旧版可右键删除）→ 确定即可！
+> - **脚本跑完后最后只需点 1 下**：重新打开 v2rayN → **设置 → 路由设置 → 左上角「一键导入规则集」** → 勾选 **`Auto-v4.1-智能分流（国内外精准去广告·极速）`** 或 **`Auto-v4.1-智能分流（无去广告·极限低延迟）`**（旧版可右键删除）→ 确定即可！
 > - **海外网页极限抢单加速（可选）**：把上面脚本命令末尾加上 `-UltraFastFakeIP`，将仅对海外代理域名开启 FakeIP（国内仍 100% 真实 IP），海外新域名首包 DNS 延迟从 ~145 ms 直接压到 `0.1 ms`。
 
 ---
@@ -67,8 +67,8 @@ irm https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/scripts/set
    - **`智能分流（无去广告）`**（完全不拦任何广告的纯净版）
    - **`全局代理`**（美区账号绑卡或需要全部流量走国外时临时切换）
    - **`仅代理被墙`**（备用黑名单模式）
-2. **勾选 `Auto-v4-智能分流（国内外精准去广告·极速）`**（或追求完全无过滤的 **`Auto-v4-智能分流（无去广告·极限低延迟）`**，把以前旧的规则取消勾选）。
-3. 窗口最上方第一行 **「域名解析策略」** 务必选 **`IPOnDemand`**（⚠️ 不要选 `AsIs`，否则不会按“服务器在国内”二次判断；第二行 sing-box 策略保持空白默认即可），点 **「确定」**。
+2. **勾选 `Auto-v4.1-智能分流（国内外精准去广告·极速）`**（或追求完全无过滤的 **`Auto-v4.1-智能分流（无去广告·极限低延迟）`**，把以前旧的规则取消勾选）。
+3. 窗口最上方第一行 **「域名解析策略」** 务必选 **`IPIfNonMatch`**（已知域名零前置 resolve 等待，仅未收录域名按“服务器在国内”二次判断；第二行 sing-box 策略保持空白默认即可），点 **「确定」**。
 
 ### 第 4 步：填一下极限低延迟防泄露 DNS
 

@@ -323,7 +323,7 @@ def main() -> None:
     suites = [
         (
             "whitelist.json",
-            "IPOnDemand",
+            "IPIfNonMatch",
             [
                 # Confirmed pure foreign ads MUST be blocked
                 ("doubleclick.net", "block"),
@@ -388,10 +388,10 @@ def main() -> None:
                 ("8.8.8.8", "proxy"),
                 ("cn-ip-fallback-probe.unlisted-test-99173.com", "direct"),
                 ("us-ip-fallback-probe.unlisted-test-99173.com", "proxy"),
-                # Selective QUIC (UDP/443): allow CN direct QUIC, block foreign/proxy QUIC
+                # Selective QUIC (UDP/443): allow CN direct QUIC, block foreign/proxy QUIC (unlisted falls back to TCP under IPIfNonMatch)
                 ("p3-sign.douyinpic.com", "direct", "udp", 443),
                 ("www.baidu.com", "direct", "udp", 443),
-                ("cn-ip-fallback-probe.unlisted-test-99173.com", "direct", "udp", 443),
+                ("cn-ip-fallback-probe.unlisted-test-99173.com", "block", "udp", 443),
                 ("www.youtube.com", "block", "udp", 443),
                 ("www.google.com", "block", "udp", 443),
                 ("github.com", "block", "udp", 443),
@@ -402,7 +402,7 @@ def main() -> None:
         ),
         (
             "whitelist-noad.json",
-            "IPOnDemand",
+            "IPIfNonMatch",
             [
                 ("doubleclick.net", "proxy"),
                 ("www.baidu.com", "direct"),

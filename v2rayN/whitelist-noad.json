@@ -90,13 +90,20 @@
   {
     "outboundTag": "direct",
     "enabled": true,
-    "remarks": "国内游戏下载/微软国内CDN/BT Tracker直连（省流量满速）",
+    "remarks": "国内游戏下载/微软国内CDN直连（纯@cn组，防v2rayN sing-box标签冲突）",
     "domain": [
       "geosite:category-games@cn",
       "geosite:steam@cn",
       "geosite:category-game-platforms-download@cn",
+      "geosite:microsoft@cn"
+    ]
+  },
+  {
+    "outboundTag": "direct",
+    "enabled": true,
+    "remarks": "微软更新/联网检测/BT Tracker直连（非区域独立组）",
+    "domain": [
       "geosite:category-public-tracker",
-      "geosite:microsoft@cn",
       "domain:msftconnecttest.com",
       "domain:msftncsi.com",
       "domain:windowsupdate.com",
@@ -184,7 +191,7 @@
   {
     "outboundTag": "direct",
     "enabled": true,
-    "remarks": "未知域名按IP二次分流：国内IP直连（含国内冷门CDN与QUIC）",
+    "remarks": "未知域名按IP二次分流：国内IP直连",
     "ip": [
       "geoip:cn"
     ]
@@ -195,12 +202,5 @@
     "remarks": "阻断海外流量QUIC(UDP443)强制稳定TCP（不带domain，兼容v2rayN TUN）",
     "port": "443",
     "network": "udp"
-  },
-  {
-    "outboundTag": "proxy",
-    "enabled": true,
-    "remarks": "其余全部代理（国外及不确定流量兜底）",
-    "port": "0-65535",
-    "network": "tcp,udp"
   }
 ]

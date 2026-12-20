@@ -245,18 +245,52 @@ APPLE_OVERSEAS_DOMAINS = [
     "full:play.itunes.apple.com",
 ]
 
-CN_ACCELERATED_CDN_GEOSITES = [
+# Split strictly into region-qualified geosites (*@cn) vs non-region items.
+# Why: v2rayN 7.25.6 SingboxDnsService.cs splits a single direct rule when DirectExpectedIPs=geoip:cn
+# is enabled AND calls BuildMultiRules twice with the SAME item.Id, causing sing-box to crash with
+# "FATAL: duplicate evaluate tag". Keeping them in separate rules guarantees 100% unique tags.
+CN_REGION_CDN_GEOSITES = [
     "geosite:category-games@cn",
     "geosite:steam@cn",
     "geosite:category-game-platforms-download@cn",
-    "geosite:category-public-tracker",
     "geosite:microsoft@cn",
+]
+
+CN_NON_REGION_DIRECT_DOMAINS = [
+    "geosite:category-public-tracker",
     "domain:msftconnecttest.com",
     "domain:msftncsi.com",
     "domain:windowsupdate.com",
     "domain:dl.delivery.mp.microsoft.com",
     "domain:officecdn.microsoft.com",
 ]
+
+
+def _is_cn_region_geosite(entry: str) -> bool:
+    if not entry.startswith("geosite:"):
+        return False
+    g = entry[len("geosite:"):].lower()
+    return g == "cn" or g.endswith("-cn") or g.endswith("@cn")
+
+
+def _append_safe_direct_rules(rules: list[dict], domains: list[str], remarks: str) -> None:
+    """Append direct domain rules without ever mixing cn-region geosites and non-region entries."""
+    cn_region = [d for d in domains if _is_cn_region_geosite(d)]
+    non_region = [d for d in domains if not _is_cn_region_geosite(d)]
+    if cn_region:
+        rules.append({
+            "outboundTag": "direct",
+            "enabled": True,
+            "remarks": remarks,
+            "domain": cn_region,
+        })
+    if non_region:
+        rules.append({
+            "outboundTag": "direct",
+            "enabled": True,
+            "remarks": f"{remarks}(非区域项)" if cn_region else remarks,
+            "domain": non_region,
+        })
 
 
 def load_custom(path: Path) -> list[str]:
@@ -392,12 +426,7 @@ def build_whitelist(
         })
 
     if custom_direct:
-        rules.append({
-            "outboundTag": "direct",
-            "enabled": True,
-            "remarks": "自定义直连",
-            "domain": custom_direct,
-        })
+        _append_safe_direct_rules(rules, custom_direct, "自定义直连")
 
     if custom_proxy:
         rules.append({
@@ -482,8 +511,14 @@ def build_whitelist(
         {
             "outboundTag": "direct",
             "enabled": True,
-            "remarks": "国内游戏下载/微软国内CDN/BT Tracker直连（省流量满速）",
-            "domain": CN_ACCELERATED_CDN_GEOSITES,
+            "remarks": "国内游戏下载/微软国内CDN直连（纯@cn组，防v2rayN sing-box标签冲突）",
+            "domain": CN_REGION_CDN_GEOSITES,
+        },
+        {
+            "outboundTag": "direct",
+            "enabled": True,
+            "remarks": "微软更新/联网检测/BT Tracker直连（非区域独立组）",
+            "domain": CN_NON_REGION_DIRECT_DOMAINS,
         },
         {
             "outboundTag": "direct",
@@ -493,8 +528,8 @@ def build_whitelist(
         },
     ])
 
-    # Known overseas domains on TCP go immediately to proxy; overseas UDP/443 falls through to
-    # the domainless UDP/443 block rule below (safe across both Xray and v2rayN sing-box TUN).
+    # Known overseas domains on TCP go immediately to proxy (0 pre-routing resolve wait under IPIfNonMatch);
+    # overseas UDP/443 falls through to the domainless UDP/443 block rule below.
     rules.extend([
         {
             "outboundTag": "proxy",
@@ -510,7 +545,7 @@ def build_whitelist(
             "domain": ["geosite:geolocation-!cn"],
             "network": "tcp",
         },
-        # --- IP规则区（全部位于domain规则之后）---
+        # --- IP规则区（全部位于domain规则之后；IPIfNonMatch 仅对未收录域名才触发 resolve + geoip:cn）---
         {
             "outboundTag": "direct",
             "enabled": True,
@@ -526,7 +561,7 @@ def build_whitelist(
         {
             "outboundTag": "direct",
             "enabled": True,
-            "remarks": "未知域名按IP二次分流：国内IP直连（含国内冷门CDN与QUIC）",
+            "remarks": "未知域名按IP二次分流：国内IP直连",
             "ip": ["geoip:cn"],
         },
         {
@@ -536,13 +571,8 @@ def build_whitelist(
             "port": "443",
             "network": "udp",
         },
-        {
-            "outboundTag": "proxy",
-            "enabled": True,
-            "remarks": "其余全部代理（国外及不确定流量兜底）",
-            "port": "0-65535",
-            "network": "tcp,udp",
-        },
+        # No explicit 0-65535 catch-all rule here: template.json sets finalOutboundTag="proxy" so
+        # IPIfNonMatch resolves unknown domains against geoip:cn before falling back to proxy.
     ])
     return rules
 
@@ -563,12 +593,7 @@ def build_global(
             "domain": custom_block,
         })
     if custom_direct:
-        rules.append({
-            "outboundTag": "direct",
-            "enabled": True,
-            "remarks": "自定义直连",
-            "domain": custom_direct,
-        })
+        _append_safe_direct_rules(rules, custom_direct, "自定义直连")
     rules.extend([
         {
             "outboundTag": "direct",
@@ -631,12 +656,7 @@ def build_blacklist(
             "domain": custom_block,
         })
     if custom_direct:
-        rules.append({
-            "outboundTag": "direct",
-            "enabled": True,
-            "remarks": "自定义直连",
-            "domain": custom_direct,
-        })
+        _append_safe_direct_rules(rules, custom_direct, "自定义直连")
     if custom_proxy:
         rules.append({
             "outboundTag": "proxy",
@@ -673,13 +693,19 @@ def build_blacklist(
         {
             "outboundTag": "direct",
             "enabled": True,
-            "remarks": "国内域名与CDN直连（保留国内QUIC）",
+            "remarks": "国内域名与区域CDN直连（保留国内QUIC）",
             "domain": [
                 "geosite:cn",
                 "geosite:tld-cn",
                 "geosite:apple-cn",
-                *CN_ACCELERATED_CDN_GEOSITES,
+                *CN_REGION_CDN_GEOSITES,
             ],
+        },
+        {
+            "outboundTag": "direct",
+            "enabled": True,
+            "remarks": "微软更新/联网检测/BT Tracker直连（非区域独立组）",
+            "domain": CN_NON_REGION_DIRECT_DOMAINS,
         },
         {
             "outboundTag": "proxy",
@@ -739,13 +765,13 @@ def build_template() -> dict:
     return {
         "routingItems": [
             {
-                "domainStrategy": "IPOnDemand",
+                "domainStrategy": "IPIfNonMatch",
                 "finalOutboundTag": "proxy",
                 "remarks": "智能分流（国内外精准去广告·极速）",
                 "url": f"{RAW_BASE}/whitelist.json",
             },
             {
-                "domainStrategy": "IPOnDemand",
+                "domainStrategy": "IPIfNonMatch",
                 "finalOutboundTag": "proxy",
                 "remarks": "智能分流（无去广告·极限低延迟）",
                 "url": f"{RAW_BASE}/whitelist-noad.json",
@@ -763,7 +789,7 @@ def build_template() -> dict:
                 "url": f"{RAW_BASE}/blacklist.json",
             },
         ],
-        "version": "Auto-v4",
+        "version": "Auto-v4.1",
     }
 
 
@@ -817,7 +843,7 @@ def main() -> None:
         ),
     )
     write_json(OUT_DIR / "template.json", build_template())
-    print("Generated Auto-v4 v2rayN routing presets successfully.")
+    print("Generated Auto-v4.1 v2rayN routing presets successfully.")
 
 
 if __name__ == "__main__":
