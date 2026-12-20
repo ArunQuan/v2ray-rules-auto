@@ -325,17 +325,32 @@ def main() -> None:
             "whitelist.json",
             "IPOnDemand",
             [
-                # Foreign ads MUST be blocked
+                # Confirmed pure foreign ads MUST be blocked
                 ("doubleclick.net", "block"),
                 ("pagead2.googlesyndication.com", "block"),
-                ("app-measurement.com", "block"),
-                # Domestic sites & former ad-false-positive CN domains MUST go direct (zero CN disruption)
-                ("eclick.baidu.com", "direct"),
-                ("mobads.baidu.com", "direct"),
-                ("ad.12306.cn", "direct"),
+                ("googleadservices.com", "block"),
+                ("cdn.taboola.com", "block"),
+                ("widgets.outbrain.com", "block"),
+                # Confirmed pure domestic ads MUST be blocked
+                ("ad.12306.cn", "block"),
+                ("ad.qq.com", "block"),
+                ("c2.gdt.qq.com", "block"),
+                ("ads-img-al.xhscdn.com", "block"),
+                ("ad.api.3g.youku.com", "block"),
+                ("pos.baidu.com", "block"),
+                # E-commerce ordering, payment, image CDNs & domestic sites MUST go direct (0% false positive)
+                ("img2.360buyimg.com", "direct"),
+                ("mapi.m.jd.com", "direct"),
+                ("kepler.jd.com", "direct"),
+                ("hybrid.miniapp.taobao.com", "direct"),
+                ("wcp.taobao.com", "direct"),
                 ("p3-sign.douyinpic.com", "direct"),
+                ("p3-tt.byteimg.com", "direct"),
+                ("sns-img-bd.xhscdn.com", "direct"),
+                ("tx2.a.kwimgs.com", "direct"),
                 ("www.baidu.com", "direct"),
                 ("www.taobao.com", "direct"),
+                ("www.jd.com", "direct"),
                 ("www.gov.cn", "direct"),
                 # Domestic accelerated CDNs (Apple CN, Steam CN, Microsoft CN) MUST go direct
                 ("swscan.apple.com", "direct"),
@@ -346,7 +361,14 @@ def main() -> None:
                 ("tv.apple.com", "proxy"),
                 ("guzzoni.apple.com", "proxy"),
                 ("podcasts.apple.com", "proxy"),
-                # Foreign sites, AI, GitHub full suite & Google CN redirect MUST go proxy
+                # Overseas checkout/payment/captcha/analytics/GitHub/AI MUST go proxy (NEVER blocked!)
+                ("static.cloudflareinsights.com", "proxy"),
+                ("challenges.cloudflare.com", "proxy"),
+                ("collector.github.com", "proxy"),
+                ("www.googletagmanager.com", "proxy"),
+                ("www.google-analytics.com", "proxy"),
+                ("api.stripe.com", "proxy"),
+                ("www.paypal.com", "proxy"),
                 ("www.google.com", "proxy"),
                 ("www.google.cn", "proxy"),
                 ("chatgpt.com", "proxy"),
@@ -409,8 +431,9 @@ def main() -> None:
             "AsIs",
             [
                 ("doubleclick.net", "block"),
-                ("eclick.baidu.com", "direct"),
-                ("ad.12306.cn", "direct"),
+                ("ad.12306.cn", "block"),
+                ("ad.qq.com", "block"),
+                ("img2.360buyimg.com", "direct"),
                 ("www.baidu.com", "direct"),
                 ("tv.apple.com", "proxy"),
                 ("chatgpt.com", "proxy"),

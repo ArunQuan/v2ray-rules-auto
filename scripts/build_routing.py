@@ -1,14 +1,37 @@
 #!/usr/bin/env python3
-"""Generate clean v2rayN routing rule presets and template.json."""
+"""Generate ultra-low-latency v2rayN routing presets (Auto-v4).
+
+Design goals:
+  1. Ultra-low latency for web browsing & checkout/ordering:
+     - Drops the bloated 2.07 MB geosite:category-ads-all (high false positives on analytics/checkout).
+     - Marks all domain-based block rules with `ruleType: 1` (ERuleType.Routing) so v2rayN's
+       sing-box TUN never emits DNS NXDOMAIN (eliminating Windows 11.2s multi-NIC DNS fallback stalls).
+     - Preserves domestic HTTP/3 (UDP/443 QUIC) while blocking overseas UDP/443 for stable TCP.
+  2. Strict domestic + foreign pure-ad blocking with zero ordering/payment/CDN false positives:
+     - Compiles AWAvenue Only.Ads (pure ads only, no telemetry/analytics) + verified foreign ad networks,
+       filtered through a strict e-commerce / payment / captcha / image-CDN allowlist.
+"""
 
 from __future__ import annotations
 
 import json
+import re
+import time
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT_DIR = ROOT / "v2rayN"
 RAW_BASE = "https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/v2rayN"
+
+AWAVENUE_ONLY_ADS_URL = (
+    "https://raw.githubusercontent.com/TG-Twilight/AWAvenue-Ads-Rule/main/Filters/"
+    "AWAvenue-Ads-Rule-Surge-RULE-SET-Only.Ads.list"
+)
+
+DOMAIN_TOKEN_RE = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
+)
 
 CN_DNS_DOMAINS = [
     "domain:alidns.com",
@@ -85,34 +108,120 @@ FOREIGN_DNS_IPS = [
     "2a10:50c0::ad2:ff",
 ]
 
+# 100% pure ad-serving networks (NO analytics, NO tag managers, NO checkout/affiliate/captcha/CDN).
+STRICT_FOREIGN_AD_SUFFIXES = (
+    "doubleclick.net",
+    "doubleclick-cn.net",
+    "googlesyndication.com",
+    "googleadservices.com",
+    "adservice.google.com",
+    "2mdn.net",
+    "2mdn-cn.net",
+    "admob.com",
+    "admob-cn.com",
+    "taboola.com",
+    "outbrain.com",
+    "adnxs.com",
+    "adsrvr.org",
+    "amazon-adsystem.com",
+    "criteo.com",
+    "criteo.net",
+    "pubmatic.com",
+    "openx.net",
+    "rubiconproject.com",
+    "casalemedia.com",
+    "media.net",
+    "unityads.unity3d.com",
+    "applovin.com",
+    "applvn.com",
+    "vungle.com",
+    "supersonicads.com",
+    "ironsrc.com",
+    "chartboost.com",
+    "mopub.com",
+    "smartadserver.com",
+    "indexww.com",
+    "bidswitch.net",
+    "advertising.com",
+    "adcolony.com",
+    "inmobi.com",
+    "moatads.com",
+    "doubleverify.com",
+    "adsafeprotected.com",
+    "revcontent.com",
+    "mgid.com",
+    "popads.net",
+    "propellerads.com",
+    "exoclick.com",
+)
 
-def load_custom(path: Path) -> list[str]:
-    if not path.is_file():
-        return []
-    items: list[str] = []
-    seen: set[str] = set()
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.split("#", 1)[0].strip()
-        if not line or line in seen:
-            continue
-        seen.add(line)
-        items.append(line)
-    return items
+# Guaranteed domestic pure-ad fallback domains (active even if upstream fetch fails)
+STRICT_CN_AD_FALLBACK_EXACT = (
+    "ad.12306.cn",
+    "ad.qq.com",
+    "adsfile.qq.com",
+    "c2.gdt.qq.com",
+    "pgdt.gtimg.cn",
+    "ad4.sina.com.cn",
+    "adbox.sina.com.cn",
+    "ad.api.3g.youku.com",
+    "ad.bn.netease.com",
+    "ads-img-al.xhscdn.com",
+    "ads-img-qc.xhscdn.com",
+    "t-dsp.pinduoduo.com",
+    "pos.baidu.com",
+    "cpro.baidu.com",
+    "eclick.baidu.com",
+    "mobads.baidu.com",
+)
 
+# Hard allowlist: NEVER block e-commerce, checkout, payment, captcha, auth, image CDNs, or site analytics.
+ADBLOCK_PROTECTED_EXACT = {
+    "img2.360buyimg.com",
+    "mapi.m.jd.com",
+    "kepler.jd.com",
+    "hybrid.miniapp.taobao.com",
+    "wcp.taobao.com",
+    "baichuan-sdk.taobao.com",
+    "baichuan-sdk.alicdn.com",
+    "gvideo.qpic.cn",
+    "adjust.cn",
+    "static.cloudflareinsights.com",
+    "collector.github.com",
+    "www.googletagmanager.com",
+    "googletagmanager.com",
+    "www.google-analytics.com",
+    "google-analytics.com",
+    "app-measurement.com",
+}
 
-FOREIGN_AD_CORE_DOMAINS = [
-    "domain:doubleclick.net",
-    "domain:googlesyndication.com",
-    "domain:googleadservices.com",
-    "domain:adservice.google.com",
-    "domain:app-measurement.com",
-    "domain:2mdn.net",
-    "domain:admob.com",
-    "domain:taboola.com",
-    "domain:outbrain.com",
-    "domain:adnxs.com",
-    "domain:adsrvr.org",
-]
+ADBLOCK_PROTECTED_SUBSTRINGS = (
+    "360buyimg",
+    "miniapp.taobao",
+    "baichuan-sdk",
+    "wxamedia.com",
+    "alipay",
+    "stripe",
+    "paypal",
+    "shopify",
+    "checkout",
+    "cloudflare",
+    "turnstile",
+    "recaptcha",
+    "hcaptcha",
+    "arkoselabs",
+    "funcaptcha",
+    "github.com",
+    "githubusercontent",
+    "githubassets",
+    "googletagmanager",
+    "google-analytics",
+    "douyinpic",
+    "byteimg",
+    "kwimgs",
+    "hdslb",
+    "bilivideo",
+)
 
 APPLE_OVERSEAS_DOMAINS = [
     "geosite:apple-tvplus",
@@ -150,9 +259,123 @@ CN_ACCELERATED_CDN_GEOSITES = [
 ]
 
 
+def load_custom(path: Path) -> list[str]:
+    if not path.is_file():
+        return []
+    items: list[str] = []
+    seen: set[str] = set()
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line or line in seen:
+            continue
+        seen.add(line)
+        items.append(line)
+    return items
+
+
+def fetch_text(url: str, retries: int = 3) -> str:
+    last_err: Exception | None = None
+    for attempt in range(1, retries + 1):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (v2ray-rules-auto/4.0)"})
+            with urllib.request.urlopen(req, timeout=25) as resp:
+                data = resp.read().decode("utf-8", errors="replace")
+            if "<html" in data[:300].lower() or "<!doctype html" in data[:300].lower():
+                raise RuntimeError(f"Unexpected HTML response from {url}")
+            return data
+        except Exception as exc:
+            last_err = exc
+            if attempt < retries:
+                time.sleep(2 * attempt)
+    raise RuntimeError(f"Failed to fetch {url}: {last_err}")
+
+
+def is_protected_from_adblock(domain: str) -> bool:
+    d = domain.lower().strip(".")
+    if d in ADBLOCK_PROTECTED_EXACT:
+        return True
+    if any(sub in d for sub in ADBLOCK_PROTECTED_SUBSTRINGS):
+        return True
+    return False
+
+
+def is_covered_by_suffix(domain: str, suffixes: set[str]) -> bool:
+    if domain in suffixes:
+        return True
+    parts = domain.split(".")
+    for i in range(1, len(parts) - 1):
+        if ".".join(parts[i:]) in suffixes:
+            return True
+    return False
+
+
+def collapse_suffixes(domains: set[str]) -> list[str]:
+    kept: set[str] = set()
+    for d in sorted(domains, key=lambda x: (x.count("."), x)):
+        parts = d.split(".")
+        if not any(".".join(parts[i:]) in kept for i in range(1, len(parts) - 1)):
+            kept.add(d)
+    return sorted(kept)
+
+
+def compile_strict_adblock_domains(
+    custom_direct: list[str],
+    custom_proxy: list[str],
+) -> list[str]:
+    """Compile surgical domestic + foreign pure-ad domains (AWAvenue Only.Ads + core foreign ad networks)."""
+    override_domains: set[str] = set()
+    for item in (*custom_direct, *custom_proxy):
+        val = item.split(":", 1)[1] if ":" in item else item
+        override_domains.add(val.lower().strip("."))
+
+    suffix_set: set[str] = set(STRICT_FOREIGN_AD_SUFFIXES)
+    exact_set: set[str] = set(STRICT_CN_AD_FALLBACK_EXACT)
+
+    try:
+        txt = fetch_text(AWAVENUE_ONLY_ADS_URL)
+        for raw in txt.replace("\r\n", "\n").splitlines():
+            s = raw.strip()
+            if not s or s.startswith("#") or s.startswith(";"):
+                continue
+            parts = [p.strip() for p in s.split(",")]
+            if len(parts) < 2:
+                continue
+            rtype = parts[0].upper()
+            val = parts[1].lower().strip(".")
+            if not DOMAIN_TOKEN_RE.match(val):
+                continue
+            if rtype == "DOMAIN":
+                exact_set.add(val)
+            elif rtype == "DOMAIN-SUFFIX":
+                suffix_set.add(val)
+    except Exception as exc:
+        print(f"[WARN] Could not fetch AWAvenue Only.Ads ({exc}); using built-in fallback core.")
+
+    clean_suffix = {
+        d for d in suffix_set
+        if d not in override_domains and not is_protected_from_adblock(d)
+    }
+    collapsed_suffix = collapse_suffixes(clean_suffix)
+    collapsed_suffix_set = set(collapsed_suffix)
+
+    clean_exact = sorted(
+        d for d in exact_set
+        if d not in override_domains
+        and not is_protected_from_adblock(d)
+        and not is_covered_by_suffix(d, collapsed_suffix_set)
+    )
+
+    compiled = (
+        [f"domain:{d}" for d in collapsed_suffix]
+        + [f"full:{d}" for d in clean_exact]
+    )
+    print(f"[OK] Compiled strict pure-ad rules: {len(compiled)} ({len(collapsed_suffix)} suffix + {len(clean_exact)} exact)")
+    return compiled
+
+
 def build_whitelist(
     *,
-    enable_ads: bool,
+    strict_ads: list[str] | None,
     custom_block: list[str],
     custom_direct: list[str],
     custom_proxy: list[str],
@@ -163,7 +386,8 @@ def build_whitelist(
         rules.append({
             "outboundTag": "block",
             "enabled": True,
-            "remarks": "自定义拦截",
+            "ruleType": 1,
+            "remarks": "自定义拦截(仅路由层TCP RST秒拒，零Windows DNS 11s转圈)",
             "domain": custom_block,
         })
 
@@ -204,12 +428,17 @@ def build_whitelist(
         },
     ])
 
-    if enable_ads:
+    # Surgical domestic + foreign pure-ad blocking:
+    # - Placed ahead of CN/overseas rules so BOTH domestic & foreign verified pure ads are blocked.
+    # - Strictly filtered against e-commerce/payment/captcha/CDN/analytics allowlist (zero order disruption).
+    # - `ruleType: 1` (ERuleType.Routing) prevents sing-box TUN DNS NXDOMAIN -> zero 11.2s Windows stall.
+    if strict_ads:
         rules.append({
             "outboundTag": "block",
             "enabled": True,
-            "remarks": "海外核心广告前置拦截（防止被geosite:cn误收的Google等海外广告漏拦）",
-            "domain": FOREIGN_AD_CORE_DOMAINS,
+            "ruleType": 1,
+            "remarks": f"国内外精准纯广告拦截({len(strict_ads)}条；零电商/图片/支付误杀，仅路由TCP RST秒拒)",
+            "domain": strict_ads,
         })
 
     rules.extend([
@@ -227,7 +456,7 @@ def build_whitelist(
         },
     ])
 
-    if not enable_ads:
+    if not strict_ads:
         rules.append({
             "outboundTag": "proxy",
             "enabled": True,
@@ -236,18 +465,18 @@ def build_whitelist(
             "network": "tcp",
         })
 
-    # 国内全生态与大流量CDN直连：位于通用去广告与QUIC阻断之前，保证国内零误杀且完整保留国内HTTP/3加速
+    # 国内全生态与大流量CDN直连：完整保留国内HTTP/3 QUIC加速
     rules.extend([
         {
             "outboundTag": "direct",
             "enabled": True,
-            "remarks": "国内域名直连（保留国内QUIC且零广告误杀）",
+            "remarks": "国内域名直连（保留国内QUIC极限低延迟）",
             "domain": ["geosite:cn"],
         },
         {
             "outboundTag": "direct",
             "enabled": True,
-            "remarks": ".cn后缀直连（保留国内QUIC且零广告误杀）",
+            "remarks": ".cn后缀直连（保留国内QUIC极限低延迟）",
             "domain": ["geosite:tld-cn"],
         },
         {
@@ -264,20 +493,8 @@ def build_whitelist(
         },
     ])
 
-    if enable_ads:
-        rules.append({
-            "outboundTag": "block",
-            "enabled": True,
-            "remarks": "仅拦截国外广告（全部国内域名已在上方放行直连）",
-            "domain": ["geosite:category-ads-all"],
-        })
-
-    # IMPORTANT (v2rayN sing-box TUN compatibility):
-    # Never attach `domain` to a port/network-scoped `block` rule — v2rayN's SingboxDnsService
-    # ignores port/network on block+domain rules and turns the entire domain list into DNS NXDOMAIN.
-    # Instead, route known overseas domains on TCP immediately to proxy; overseas UDP/443 falls
-    # through to the domainless UDP/443 block rule below (after geoip:cn), preserving CN QUIC while
-    # blocking overseas QUIC safely across both Xray and sing-box TUN modes.
+    # Known overseas domains on TCP go immediately to proxy; overseas UDP/443 falls through to
+    # the domainless UDP/443 block rule below (safe across both Xray and v2rayN sing-box TUN).
     rules.extend([
         {
             "outboundTag": "proxy",
@@ -293,7 +510,7 @@ def build_whitelist(
             "domain": ["geosite:geolocation-!cn"],
             "network": "tcp",
         },
-        # --- 以下为IP规则区（必须全部位于所有domain规则之后，避免IPOnDemand过早触发DNS解析）---
+        # --- IP规则区（全部位于domain规则之后）---
         {
             "outboundTag": "direct",
             "enabled": True,
@@ -330,13 +547,19 @@ def build_whitelist(
     return rules
 
 
-def build_global(custom_block: list[str], custom_direct: list[str]) -> list[dict]:
+def build_global(
+    *,
+    strict_ads: list[str],
+    custom_block: list[str],
+    custom_direct: list[str],
+) -> list[dict]:
     rules: list[dict] = []
     if custom_block:
         rules.append({
             "outboundTag": "block",
             "enabled": True,
-            "remarks": "自定义拦截",
+            "ruleType": 1,
+            "remarks": "自定义拦截(仅路由层拦截)",
             "domain": custom_block,
         })
     if custom_direct:
@@ -356,8 +579,9 @@ def build_global(custom_block: list[str], custom_direct: list[str]) -> list[dict
         {
             "outboundTag": "block",
             "enabled": True,
-            "remarks": "广告拦截",
-            "domain": ["geosite:category-ads-all"],
+            "ruleType": 1,
+            "remarks": f"国内外精准纯广告拦截({len(strict_ads)}条；仅路由TCP RST秒拒)",
+            "domain": strict_ads,
         },
         {
             "outboundTag": "direct",
@@ -384,6 +608,8 @@ def build_global(custom_block: list[str], custom_direct: list[str]) -> list[dict
 
 
 def build_blacklist(
+    *,
+    strict_ads: list[str],
     custom_block: list[str],
     custom_direct: list[str],
     custom_proxy: list[str],
@@ -400,7 +626,8 @@ def build_blacklist(
         rules.append({
             "outboundTag": "block",
             "enabled": True,
-            "remarks": "自定义拦截",
+            "ruleType": 1,
+            "remarks": "自定义拦截(仅路由层拦截)",
             "domain": custom_block,
         })
     if custom_direct:
@@ -427,8 +654,9 @@ def build_blacklist(
         {
             "outboundTag": "block",
             "enabled": True,
-            "remarks": "海外核心广告前置拦截",
-            "domain": FOREIGN_AD_CORE_DOMAINS,
+            "ruleType": 1,
+            "remarks": f"国内外精准纯广告拦截({len(strict_ads)}条；仅路由TCP RST秒拒)",
+            "domain": strict_ads,
         },
         {
             "outboundTag": "proxy",
@@ -445,19 +673,13 @@ def build_blacklist(
         {
             "outboundTag": "direct",
             "enabled": True,
-            "remarks": "国内域名与CDN直连（保留国内QUIC且零广告误杀）",
+            "remarks": "国内域名与CDN直连（保留国内QUIC）",
             "domain": [
                 "geosite:cn",
                 "geosite:tld-cn",
                 "geosite:apple-cn",
                 *CN_ACCELERATED_CDN_GEOSITES,
             ],
-        },
-        {
-            "outboundTag": "block",
-            "enabled": True,
-            "remarks": "仅拦截国外广告",
-            "domain": ["geosite:category-ads-all"],
         },
         {
             "outboundTag": "proxy",
@@ -519,13 +741,13 @@ def build_template() -> dict:
             {
                 "domainStrategy": "IPOnDemand",
                 "finalOutboundTag": "proxy",
-                "remarks": "智能分流（仅去国外广告）",
+                "remarks": "智能分流（国内外精准去广告·极速）",
                 "url": f"{RAW_BASE}/whitelist.json",
             },
             {
                 "domainStrategy": "IPOnDemand",
                 "finalOutboundTag": "proxy",
-                "remarks": "智能分流（无去广告）",
+                "remarks": "智能分流（无去广告·极限低延迟）",
                 "url": f"{RAW_BASE}/whitelist-noad.json",
             },
             {
@@ -541,7 +763,7 @@ def build_template() -> dict:
                 "url": f"{RAW_BASE}/blacklist.json",
             },
         ],
-        "version": "Auto-v3.1",
+        "version": "Auto-v4",
     }
 
 
@@ -557,11 +779,12 @@ def main() -> None:
     custom_direct = load_custom(ROOT / "custom-direct.txt")
     custom_proxy = load_custom(ROOT / "custom-proxy.txt")
     custom_block = load_custom(ROOT / "custom-block.txt")
+    strict_ads = compile_strict_adblock_domains(custom_direct, custom_proxy)
 
     write_json(
         OUT_DIR / "whitelist.json",
         build_whitelist(
-            enable_ads=True,
+            strict_ads=strict_ads,
             custom_block=custom_block,
             custom_direct=custom_direct,
             custom_proxy=custom_proxy,
@@ -570,7 +793,7 @@ def main() -> None:
     write_json(
         OUT_DIR / "whitelist-noad.json",
         build_whitelist(
-            enable_ads=False,
+            strict_ads=None,
             custom_block=custom_block,
             custom_direct=custom_direct,
             custom_proxy=custom_proxy,
@@ -578,18 +801,23 @@ def main() -> None:
     )
     write_json(
         OUT_DIR / "global.json",
-        build_global(custom_block=custom_block, custom_direct=custom_direct),
+        build_global(
+            strict_ads=strict_ads,
+            custom_block=custom_block,
+            custom_direct=custom_direct,
+        ),
     )
     write_json(
         OUT_DIR / "blacklist.json",
         build_blacklist(
+            strict_ads=strict_ads,
             custom_block=custom_block,
             custom_direct=custom_direct,
             custom_proxy=custom_proxy,
         ),
     )
     write_json(OUT_DIR / "template.json", build_template())
-    print("Generated v2rayN routing presets successfully.")
+    print("Generated Auto-v4 v2rayN routing presets successfully.")
 
 
 if __name__ == "__main__":

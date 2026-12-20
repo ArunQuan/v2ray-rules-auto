@@ -20,6 +20,7 @@ param(
     [string]$V2rayNDir = "",
     [string]$Proxy = "",
     [switch]$SkipGeoDownload,
+    [switch]$UltraFastFakeIP,
     [switch]$DryRun
 )
 
@@ -189,44 +190,65 @@ if (-not (Test-Path $configPath)) {
 $rawJson = [System.IO.File]::ReadAllText($configPath, [System.Text.Encoding]::UTF8)
 $cfg = $rawJson | ConvertFrom-Json
 
-# 1. Modern v2rayN v7.2x+ (RoutingBasicItem)
+# 1. Routing strategy (RoutingBasicItem)
 $routingBasic = Ensure-SubObject -Parent $cfg -Name "RoutingBasicItem"
-Set-JsonProp -Obj $routingBasic -Name "GeoSourceUrl" -Value $GeoSourceUrl
-Set-JsonProp -Obj $routingBasic -Name "SrsSourceUrl" -Value $SrsSourceUrl
-Set-JsonProp -Obj $routingBasic -Name "RouteRulesTemplateSourceUrl" -Value $TemplateSourceUrl
-Set-JsonProp -Obj $routingBasic -Name "AutoUpdateInterval" -Value 24
 Set-JsonProp -Obj $routingBasic -Name "DomainStrategy" -Value "IPOnDemand"
 Set-JsonProp -Obj $routingBasic -Name "DomainStrategy4Singbox" -Value ""
 
-# 2. Legacy v2rayN v6 / early v7 compatibility (ConstItem & GuiItem)
-if ($null -ne $cfg.PSObject.Properties["ConstItem"] -and $null -ne $cfg.ConstItem) {
-    Set-JsonProp -Obj $cfg.ConstItem -Name "GeoSourceUrl" -Value $GeoSourceUrl
-    Set-JsonProp -Obj $cfg.ConstItem -Name "SrsSourceUrl" -Value $SrsSourceUrl
-    Set-JsonProp -Obj $cfg.ConstItem -Name "RouteRulesTemplateSourceUrl" -Value $TemplateSourceUrl
+# 2. Geo / SRS / Template source URLs (ConstItem) & auto-update interval (GuiItem)
+$constItem = Ensure-SubObject -Parent $cfg -Name "ConstItem"
+Set-JsonProp -Obj $constItem -Name "GeoSourceUrl" -Value $GeoSourceUrl
+Set-JsonProp -Obj $constItem -Name "SrsSourceUrl" -Value $SrsSourceUrl
+Set-JsonProp -Obj $constItem -Name "RouteRulesTemplateSourceUrl" -Value $TemplateSourceUrl
+
+$guiItem = Ensure-SubObject -Parent $cfg -Name "GuiItem"
+Set-JsonProp -Obj $guiItem -Name "AutoUpdateInterval" -Value 24
+
+# 3. Ultra-low-latency & anti-leak SimpleDNSItem
+# - DirectDNS: pure dual UDP (AliDNS + DNSPod, 3-15ms, skips DoH TLS handshake) + geoip:cn anti-pollution fallback
+# - RemoteDNS: pure dual TCP-53 inside encrypted proxy tunnel (0 nested DoH TLS/H2 overhead, works without proxy UDP)
+$simpleDns = Ensure-SubObject -Parent $cfg -Name "SimpleDNSItem"
+Set-JsonProp -Obj $simpleDns -Name "DirectDNS" -Value "223.5.5.5,119.29.29.29"
+Set-JsonProp -Obj $simpleDns -Name "RemoteDNS" -Value "tcp://1.1.1.1,tcp://8.8.8.8"
+Set-JsonProp -Obj $simpleDns -Name "BootstrapDNS" -Value "223.5.5.5"
+Set-JsonProp -Obj $simpleDns -Name "DirectExpectedIPs" -Value "geoip:cn"
+Set-JsonProp -Obj $simpleDns -Name "BlockAAAAQuery" -Value $true
+Set-JsonProp -Obj $simpleDns -Name "ServeStale" -Value $true
+Set-JsonProp -Obj $simpleDns -Name "ParallelQuery" -Value $true
+if ($UltraFastFakeIP) {
+    # Overseas checkout/ordering mode: 0.1ms FakeIP for overseas domains while domestic domains stay real IP
+    Set-JsonProp -Obj $simpleDns -Name "FakeIP" -Value $true
+    Set-JsonProp -Obj $simpleDns -Name "GlobalFakeIp" -Value $false
 }
-if ($null -ne $cfg.PSObject.Properties["GuiItem"] -and $null -ne $cfg.GuiItem) {
-    if ($null -ne $cfg.GuiItem.PSObject.Properties["AutoUpdateInterval"]) {
-        Set-JsonProp -Obj $cfg.GuiItem -Name "AutoUpdateInterval" -Value 24
+
+# 4. Upgrade TUN stack from user-space gvisor to mixed (native Windows kernel TCP stack for faster checkout bursts)
+$tunUpgraded = $false
+if ($null -ne $cfg.PSObject.Properties["TunModeItem"] -and $null -ne $cfg.TunModeItem) {
+    if ($cfg.TunModeItem.Stack -eq "gvisor") {
+        Set-JsonProp -Obj $cfg.TunModeItem -Name "Stack" -Value "mixed"
+        $tunUpgraded = $true
     }
 }
 
-# 3. Anti-DNS-leak & anti-pollution SimpleDNSItem (pure-IP DoH + geoip:cn expectedIPs fallback)
-$simpleDns = Ensure-SubObject -Parent $cfg -Name "SimpleDNSItem"
-Set-JsonProp -Obj $simpleDns -Name "DirectDNS" -Value "https://223.5.5.5/dns-query,https://1.12.12.12/dns-query"
-Set-JsonProp -Obj $simpleDns -Name "RemoteDNS" -Value "https://1.1.1.1/dns-query,https://8.8.8.8/dns-query"
-Set-JsonProp -Obj $simpleDns -Name "BootstrapDNS" -Value "223.5.5.5"
-Set-JsonProp -Obj $simpleDns -Name "DirectExpectedIPs" -Value "geoip:cn"
-
 Write-Info "即将写入以下核心配置："
-Write-Host "  - GeoSourceUrl                : $GeoSourceUrl"
-Write-Host "  - SrsSourceUrl                : $SrsSourceUrl"
-Write-Host "  - RouteRulesTemplateSourceUrl : $TemplateSourceUrl"
-Write-Host "  - AutoUpdateInterval          : 24 小时"
-Write-Host "  - DomainStrategy              : IPOnDemand (sing-box 留空)"
-Write-Host "  - SimpleDNSItem.DirectDNS     : https://223.5.5.5/dns-query,https://1.12.12.12/dns-query"
-Write-Host "  - SimpleDNSItem.RemoteDNS     : https://1.1.1.1/dns-query,https://8.8.8.8/dns-query"
-Write-Host "  - SimpleDNSItem.BootstrapDNS  : 223.5.5.5"
-Write-Host "  - SimpleDNSItem.ExpectedIPs   : geoip:cn (直连防污染自动回退)"
+Write-Host "  - ConstItem.GeoSourceUrl                : $GeoSourceUrl"
+Write-Host "  - ConstItem.SrsSourceUrl                : $SrsSourceUrl"
+Write-Host "  - ConstItem.RouteRulesTemplateSourceUrl : $TemplateSourceUrl"
+Write-Host "  - GuiItem.AutoUpdateInterval            : 24 小时"
+Write-Host "  - RoutingBasicItem.DomainStrategy       : IPOnDemand (sing-box 留空)"
+Write-Host "  - SimpleDNSItem.DirectDNS               : 223.5.5.5,119.29.29.29 (国内双路裸UDP竞速，省DoH握手)"
+Write-Host "  - SimpleDNSItem.RemoteDNS               : tcp://1.1.1.1,tcp://8.8.8.8 (加密隧道内裸TCP53，零套娃TLS)"
+Write-Host "  - SimpleDNSItem.BootstrapDNS            : 223.5.5.5"
+Write-Host "  - SimpleDNSItem.DirectExpectedIPs       : geoip:cn (直连防污染自动回退)"
+Write-Host "  - SimpleDNSItem.BlockAAAAQuery          : true (禁无用IPv6查询，海外DNS耗时减半)"
+Write-Host "  - SimpleDNSItem.ServeStale              : true (乐观DNS缓存，0.2ms瞬返+后台刷新)"
+Write-Host "  - SimpleDNSItem.ParallelQuery           : true (双DNS并行竞速)"
+if ($UltraFastFakeIP) {
+    Write-Host "  - SimpleDNSItem.FakeIP                  : true (GlobalFakeIp=false，海外抢单首包DNS降至0.1ms)"
+}
+if ($tunUpgraded) {
+    Write-Host "  - TunModeItem.Stack                     : gvisor -> mixed (Windows原生内核TCP协议栈提速)"
+}
 
 $geoDir = Resolve-GeoTargetDir -RootDir $targetDir
 Write-Info "Geo 数据文件目标目录：$geoDir"
@@ -280,5 +302,5 @@ Write-Host ""
 Write-Host "================ 配置完成！最后只需点 1 下 ================" -ForegroundColor Green
 Write-Host "1. 重新打开 v2rayN；"
 Write-Host "2. 顶部点「设置 → 路由设置 → 左上角 一键导入规则集」；"
-Write-Host "3. 勾选「Auto-v3.1-智能分流（仅去国外广告）」（如列表存在旧版 Auto-v1/v2/v3 可右键删除），点「确定」即可！"
+Write-Host "3. 勾选「Auto-v4-智能分流（国内外精准去广告·极速）」或「Auto-v4-智能分流（无去广告·极限低延迟）」（旧版可右键删除），点「确定」即可！"
 Write-Host "==========================================================" -ForegroundColor Green

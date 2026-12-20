@@ -3,13 +3,13 @@
     {
       "domainStrategy": "IPOnDemand",
       "finalOutboundTag": "proxy",
-      "remarks": "智能分流（仅去国外广告）",
+      "remarks": "智能分流（国内外精准去广告·极速）",
       "url": "https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/v2rayN/whitelist.json"
     },
     {
       "domainStrategy": "IPOnDemand",
       "finalOutboundTag": "proxy",
-      "remarks": "智能分流（无去广告）",
+      "remarks": "智能分流（无去广告·极限低延迟）",
       "url": "https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/v2rayN/whitelist-noad.json"
     },
     {
@@ -25,5 +25,5 @@
       "url": "https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/v2rayN/blacklist.json"
     }
   ],
-  "version": "Auto-v3.1"
+  "version": "Auto-v4"
 }

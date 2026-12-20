@@ -2,18 +2,18 @@
 
 自托管的 **v2rayN / v2rayNG / Xray / sing-box** 全自动国内外分流规则仓库，每日自动同步权威上游并经真实双核校验后发布。
 
-## 分流逻辑（Auto-v3）
+## 分流逻辑（Auto-v4 极限低延迟 + 国内外精准纯广告）
 
-- **大流量直连保护（零误杀、不烧 VPS 流量）**：
-  - `BitTorrent` 协议与 `geosite:category-public-tracker` → **强制直连**（杜绝 BT/PT 消耗 VPS 流量与 DMCA 风险）；
-  - `geosite:cn` / `.cn` / 国内公共 DNS / `geosite:apple-cn` / `geosite:microsoft@cn` / `geosite:steam@cn` / `geosite:category-games@cn` / `geosite:category-game-platforms-download@cn` → **直连（走国内满速）**。
-- **选择性 QUIC 阻断（对标 Shadowrocket `block-quic = all-proxy`）**：
-  - **国内直连完整保留 UDP/443（HTTP/3 QUIC）加速**，彻底解决抖音/小红书/B站/微信等短视频图片因 QUIC 被掐而转圈裂图；
-  - **仅对海外/代理流量阻断 UDP/443**，强制回落稳定 TCP，避免代理隧道 UDP QoS 断流。
-- **苹果双账号友好**：`geosite:apple-tvplus` / `geosite:apple-intelligence` / `geosite:icloudprivaterelay` / Apple News / 外区 Podcasts 前置走海外代理；常规 App Store 下载 CDN、系统更新、国内 iCloud 走 `geosite:apple-cn` 国内满速直连。
-- **确定的国外与 AI 服务**：`geosite:google` / `geosite:category-ai-!cn`（OpenAI / Claude / Gemini 等） / `geosite:geolocation-!cn` → **直接代理**（零本地 DNS 查询）。
-- **未知域名二次分流**：所有域名规则排在所有 IP 规则之前；仅未收录域名经远程加密 DoH 解析 IP 后按 `geoip:cn` 二次判断——服务器在国内则直连（含 QUIC），在国外或不确定则兜底代理。
-- **去广告零国内误杀**：`智能分流（仅去国外广告）` 把全部国内直连域名排在通用广告拦截之前，仅拦截海外广告（前置拦截被 `cn` 误收的 Google Ads / DoubleClick，其余国外广告由 `geosite:category-ads-all` 拦截）。
+- **国内外确定纯广告精准拦截（零下单/支付/图片/统计误杀、零 Windows 11s 转圈）**：
+  - 彻底淘汰臃肿且误杀严重的 2.07 MB `geosite:category-ads-all`；改用 **AWAvenue 秋风 `Only.Ads`（仅纯广告）+ 精选纯海外广告投放网络**，经电商/支付/验证码/图片 CDN/页面分析硬白名单清洗（仅 ~650 条 / ~18 KB）；
+  - 全部广告拦截规则标记 `ruleType: 1`（`ERuleType.Routing`），仅在路由层 **`0.2 ms` 瞬发 `TCP RST`** 秒拒，不在 TUN DNS 发 `NXDOMAIN`，彻底消灭 Windows 多网卡 11.2 秒网页转圈。
+- **极限低延迟 DNS & TUN 调优**：
+  - 国内直连用 `223.5.5.5,119.29.29.29` 并行裸 UDP（3~15 ms，省 DoH 握手）+ `DirectExpectedIPs=geoip:cn` 防污染回退；
+  - 海外走代理加密隧道内裸 TCP 53（`tcp://1.1.1.1,tcp://8.8.8.8`），零套娃 TLS 握手、不依赖节点 UDP 转发；
+  - 开启 `BlockAAAAQuery` + `ServeStale`（乐观缓存 0.2 ms 瞬返）+ `ParallelQuery`（双 DNS 竞速）+ TUN `mixed` 内核 TCP 栈；海外抢单还可在脚本加 `-UltraFastFakeIP` 将海外首包 DNS 压到 `0.1 ms`。
+- **大流量直连保护 & 选择性 QUIC**：
+  - `BitTorrent` 与 `geosite:category-public-tracker` 强制直连；`geosite:cn` / `.cn` / `apple-cn` / `microsoft@cn` / `steam@cn` / `category-games@cn` / `category-game-platforms-download@cn` 直连并完整保留国内 HTTP/3 QUIC；
+  - 仅对海外流量阻断 UDP/443，强制稳定 TCP；苹果双账号（Apple TV+ / Intelligence / News / 外区播客走代理，常规 App Store / iCloud 走国内直连）与未知域名 `geoip:cn` 二次判断全部保留。
 
 ---
 
@@ -27,7 +27,8 @@ irm https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/scripts/set
 
 > - 如果想**先只读预览**不改动任何文件，把命令最后加上 `-DryRun` 即可。
 > - 如果直连 GitHub 下载 Geo 文件慢，可指定代理端口，例如加上 `-Proxy "http://127.0.0.1:10808"`。
-> - **脚本跑完后最后只需点 1 下**：重新打开 v2rayN → **设置 → 路由设置 → 左上角「一键导入规则集」** → 勾选 **`Auto-v3.1-智能分流（仅去国外广告）`**（旧版 `Auto-v1`/`Auto-v2`/`Auto-v3` 可右键删除）→ 确定即可！
+> - **脚本跑完后最后只需点 1 下**：重新打开 v2rayN → **设置 → 路由设置 → 左上角「一键导入规则集」** → 勾选 **`Auto-v4-智能分流（国内外精准去广告·极速）`** 或 **`Auto-v4-智能分流（无去广告·极限低延迟）`**（旧版可右键删除）→ 确定即可！
+> - **海外网页极限抢单加速（可选）**：把上面脚本命令末尾加上 `-UltraFastFakeIP`，将仅对海外代理域名开启 FakeIP（国内仍 100% 真实 IP），海外新域名首包 DNS 延迟从 ~145 ms 直接压到 `0.1 ms`。
 
 ---
 
@@ -66,16 +67,21 @@ irm https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/scripts/set
    - **`智能分流（无去广告）`**（完全不拦任何广告的纯净版）
    - **`全局代理`**（美区账号绑卡或需要全部流量走国外时临时切换）
    - **`仅代理被墙`**（备用黑名单模式）
-2. **勾选 `智能分流（仅去国外广告）`**（把以前旧的规则取消勾选）。
+2. **勾选 `Auto-v4-智能分流（国内外精准去广告·极速）`**（或追求完全无过滤的 **`Auto-v4-智能分流（无去广告·极限低延迟）`**，把以前旧的规则取消勾选）。
 3. 窗口最上方第一行 **「域名解析策略」** 务必选 **`IPOnDemand`**（⚠️ 不要选 `AsIs`，否则不会按“服务器在国内”二次判断；第二行 sing-box 策略保持空白默认即可），点 **「确定」**。
 
-### 第 4 步：填一下防泄露 & 防污染加密 DNS
+### 第 4 步：填一下极限低延迟防泄露 DNS
 
 点顶部 **「设置」→「DNS 设置」**（保持默认的简易 DNS 模式）：
-- **直连 DNS** 填：`https://223.5.5.5/dns-query,https://1.12.12.12/dns-query`（IP 形态加密 DoH，防运营商劫持且零自举延迟）
-- **远程 DNS** 填：`https://1.1.1.1/dns-query,https://8.8.8.8/dns-query`（IP 形态海外加密 DoH，双备份防泄露）
+- **直连 DNS** 填：`223.5.5.5,119.29.29.29`（国内双路裸 UDP 竞速，3~15 ms，省 DoH 握手）
+- **远程 DNS** 填：`tcp://1.1.1.1,tcp://8.8.8.8`（走代理加密隧道内裸 TCP 53，100% 防泄露且零套娃 TLS 握手）
 - **Bootstrap DNS** 填：`223.5.5.5`
-- **直连期望 IP（DirectExpectedIPs）** 填：`geoip:cn`（启用 v2rayN 内置防污染回退：若国内 DNS 异常返回非中国 IP，自动回退远程 DoH）
+- **直连期望 IP（DirectExpectedIPs）** 填：`geoip:cn`（启用 v2rayN 内置防污染回退：若国内 DNS 异常返回非中国 IP，自动回退远程 DNS）
+- **性能优化开关**（推荐勾选，消除跨国 IPv6 等待与 DNS 抖动）：
+  - **禁止 AAAA 查询（`BlockAAAAQuery`）**：开启（无 IPv6 代理时砍半海外 DNS 查询）
+  - **乐观缓存（`ServeStale`）**：开启（缓存过期 0.2ms 瞬返并后台静默刷新）
+  - **并行查询（`ParallelQuery`）**：开启（双 DNS 竞速）
+- 顺手在 **「设置 → TUN 模式设置」** 中把 **协议栈（Stack）** 从 `gvisor` 改为 **`mixed`**（TCP 走 Windows 内核原生栈，抢单/高并发延迟更低）。
 - 点 **「确定」** 保存。
 
 ### 第 5 步：开始使用

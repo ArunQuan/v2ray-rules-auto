@@ -66,12 +66,34 @@ def check_v2rayn_tun_dns_safety() -> None:
                     f"{name}[{idx}] combines outboundTag=block + domain with port/network; "
                     "v2rayN sing-box TUN turns this into unconditional DNS NXDOMAIN!"
                 )
+            if r.get("ruleType") != 1:
+                raise RuntimeError(
+                    f"{name}[{idx}] outboundTag=block + domain must set ruleType=1 (ERuleType.Routing) "
+                    "to avoid sing-box TUN DNS NXDOMAIN causing 11s Windows multi-NIC DNS fallback stalls!"
+                )
+            if "geosite:category-ads-all" in domains:
+                raise RuntimeError(
+                    f"{name}[{idx}] still references bloated 2MB geosite:category-ads-all (high false positives); "
+                    "use surgical strict pure-ad list instead!"
+                )
             overlap = set(domains) & forbidden_block_geosites
             if overlap:
                 raise RuntimeError(
                     f"{name}[{idx}] blocks normal overseas geosite {sorted(overlap)} unconditionally!"
                 )
-    print("[OK] v2rayN sing-box TUN DNS safety audit passed (no port/network block+domain NXDOMAIN trap)")
+            for protected in (
+                "full:img2.360buyimg.com",
+                "full:mapi.m.jd.com",
+                "full:kepler.jd.com",
+                "full:hybrid.miniapp.taobao.com",
+                "full:static.cloudflareinsights.com",
+                "full:collector.github.com",
+                "domain:googletagmanager.com",
+                "domain:google-analytics.com",
+            ):
+                if protected in domains:
+                    raise RuntimeError(f"{name}[{idx}] leaked protected e-commerce/analytics domain: {protected}")
+    print("[OK] v2rayN sing-box TUN DNS & zero-false-positive strict-ad safety audit passed")
 
 
 def test_xray(xray_bin: Path, asset_dir: Path) -> None:
@@ -181,7 +203,6 @@ def test_singbox(singbox_bin: Path, srs_dir: Path) -> None:
                     ],
                     "outbound": "direct",
                 },
-                {"rule_set": ["geosite-category-ads-all"], "action": "reject"},
                 {"rule_set": ["geosite-google", "geosite-category-ai-!cn", "geosite-geolocation-!cn"], "network": ["tcp"], "outbound": "proxy"},
                 {"rule_set": ["geoip-private", "geoip-cn"], "outbound": "direct"},
                 {"network": ["udp"], "port": [443], "action": "reject"},

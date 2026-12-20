@@ -74,7 +74,7 @@
   {
     "outboundTag": "direct",
     "enabled": true,
-    "remarks": "国内域名直连（保留国内QUIC且零广告误杀）",
+    "remarks": "国内域名直连（保留国内QUIC极限低延迟）",
     "domain": [
       "geosite:cn"
     ]
@@ -82,7 +82,7 @@
   {
     "outboundTag": "direct",
     "enabled": true,
-    "remarks": ".cn后缀直连（保留国内QUIC且零广告误杀）",
+    "remarks": ".cn后缀直连（保留国内QUIC极限低延迟）",
     "domain": [
       "geosite:tld-cn"
     ]
