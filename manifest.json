@@ -1,0 +1,20 @@
+{
+  "built_at_utc": "2026-12-26T12:34:58Z",
+  "upstream_tag": "202612252203",
+  "geoip_sha256": "ee2eef2e340ee28729eb2a81929e20fc4662a98151f893f1a04bf4b275606ffc",
+  "geosite_sha256": "97d21e2974f5003e82a87371094a6c4250c17ea532e20037abfca982071b31b6",
+  "srs_geoip_count": 261,
+  "srs_geosite_count": 2039,
+  "metrics": {
+    "geoip_dat_bytes": 16857557,
+    "geosite_dat_bytes": 12633891,
+    "srs_geoip_count": 261,
+    "srs_geosite_count": 2039,
+    "geoip-cn.srs": 20088,
+    "geosite-cn.srs": 503651,
+    "geosite-geolocation-!cn.srs": 184572,
+    "geosite-category-ads-all.srs": 2082315,
+    "geosite-google.srs": 7858,
+    "geosite-apple-cn.srs": 1307
+  }
+}
