@@ -5,7 +5,7 @@
     Pure Windows PowerShell 5.1+ native script (100% ASCII, no BOM, safe for both `irm | iex` and local execution):
     1. Auto-locates v2rayN folder (running process, common folders, or folder picker);
     2. Backs up existing guiNConfig.json before editing (never touches your proxy nodes or subscriptions);
-    3. Writes Geo (.dat) / sing-box (.srs) / Auto-v4 routing template URLs into ConstItem & 24h auto-update in GuiItem;
+    3. Writes Geo (.dat) / GitHub Pages sing-box (.srs) / Auto-v4.1 routing template URLs into ConstItem & weekly (168h) auto-update in GuiItem;
     4. Configures ultra-low-latency DNS (dual bare-UDP domestic + encrypted-tunnel TCP-53 remote + geoip:cn fallback + BlockAAAA + ServeStale + ParallelQuery) and upgrades TUN stack gvisor -> mixed;
     5. Downloads latest geoip.dat / geosite.dat with SHA-256 verification.
 .EXAMPLE
@@ -29,8 +29,9 @@ $ErrorActionPreference = "Stop"
 
 $RepoOwner = "ArunQuan"
 $RepoName = "v2ray-rules-auto"
+$PagesOwner = $RepoOwner.ToLowerInvariant()
 $GeoSourceUrl = "https://github.com/$RepoOwner/$RepoName/releases/latest/download/{0}.dat"
-$SrsSourceUrl = "https://raw.githubusercontent.com/$RepoOwner/$RepoName/release/sing-box/rule-set-{0}/{1}.srs"
+$SrsSourceUrl = "https://$PagesOwner.github.io/$RepoName/sing-box/rule-set-{0}/{1}.srs"
 $TemplateSourceUrl = "https://raw.githubusercontent.com/$RepoOwner/$RepoName/main/v2rayN/template.json"
 $ReleaseBase = "https://github.com/$RepoOwner/$RepoName/releases/latest/download"
 
@@ -207,7 +208,7 @@ Set-JsonProp -Obj $constItem -Name "SrsSourceUrl" -Value $SrsSourceUrl
 Set-JsonProp -Obj $constItem -Name "RouteRulesTemplateSourceUrl" -Value $TemplateSourceUrl
 
 $guiItem = Ensure-SubObject -Parent $cfg -Name "GuiItem"
-Set-JsonProp -Obj $guiItem -Name "AutoUpdateInterval" -Value 24
+Set-JsonProp -Obj $guiItem -Name "AutoUpdateInterval" -Value 168
 
 # 3. Ultra-low-latency & anti-leak SimpleDNSItem
 # - DirectDNS: dual bare UDP (AliDNS + DNSPod, 3-15ms, skips DoH TLS handshake) + geoip:cn anti-pollution fallback
@@ -239,7 +240,7 @@ Write-Info "Applying the following Auto-v4 settings:"
 Write-Host "  - ConstItem.GeoSourceUrl                : $GeoSourceUrl"
 Write-Host "  - ConstItem.SrsSourceUrl                : $SrsSourceUrl"
 Write-Host "  - ConstItem.RouteRulesTemplateSourceUrl : $TemplateSourceUrl"
-Write-Host "  - GuiItem.AutoUpdateInterval            : 24h"
+Write-Host "  - GuiItem.AutoUpdateInterval            : 168h (weekly, avoids unnecessary background churn)"
 Write-Host "  - RoutingBasicItem.DomainStrategy       : IPIfNonMatch (0 pre-routing resolve wait)"
 Write-Host "  - SimpleDNSItem.DirectDNS               : 223.5.5.5,119.29.29.29 (fast dual UDP)"
 Write-Host "  - SimpleDNSItem.RemoteDNS               : tcp://1.1.1.1,tcp://8.8.8.8 (in-tunnel TCP-53)"

@@ -19,6 +19,8 @@ on:
 
 permissions:
   contents: write
+  pages: write
+  id-token: write
 
 concurrency:
   group: build-v2ray-rules
@@ -31,6 +33,8 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      skip_publish: ${{ steps.check_update.outputs.skip_publish }}
     steps:
       - name: Set release metadata
         run: |
@@ -69,6 +73,7 @@ jobs:
           (cd ./publish && sha256sum -c geoip.dat.sha256sum && sha256sum -c geosite.dat.sha256sum)
 
       - name: Check if update is needed
+        id: check_update
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -79,11 +84,13 @@ jobs:
           if [ "${{ inputs.force_publish }}" = "true" ] || [ "${{ github.event_name }}" = "push" ]; then
             echo "Force/push build: running full verification & publish chain."
             echo "SKIP_PUBLISH=false" >> "$GITHUB_ENV"
+            echo "skip_publish=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if [ ! -f ./prev/manifest.json ]; then
             echo "No previous manifest found; publishing initial release."
             echo "SKIP_PUBLISH=false" >> "$GITHUB_ENV"
+            echo "skip_publish=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           NEW_GEOIP=$(awk '{print $1}' ./publish/geoip.dat.sha256sum)
@@ -93,9 +100,11 @@ jobs:
           if [ "$NEW_GEOIP" = "$OLD_GEOIP" ] && [ "$NEW_GEOSITE" = "$OLD_GEOSITE" ]; then
             echo "Upstream geoip/geosite unchanged; skipping Release/SRS rebuild."
             echo "SKIP_PUBLISH=true" >> "$GITHUB_ENV"
+            echo "skip_publish=true" >> "$GITHUB_OUTPUT"
           else
             echo "Upstream changed; proceeding with build."
             echo "SKIP_PUBLISH=false" >> "$GITHUB_ENV"
+            echo "skip_publish=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Checkout runetfreedom/geodat2srs
@@ -196,6 +205,21 @@ jobs:
           git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
           git push --force origin release
 
+      - name: Prepare GitHub Pages bundle for sing-box .srs
+        if: env.SKIP_PUBLISH != 'true'
+        run: |
+          mkdir -p ./pages_work
+          cp -r ./tmp/sing-box ./pages_work/sing-box
+          cp ./tmp/manifest.json ./pages_work/manifest.json
+          touch ./pages_work/.nojekyll
+          printf '<!doctype html><meta charset="utf-8"><title>v2ray-rules-auto</title><p>sing-box .srs rulesets are hosted here. See <a href="manifest.json">manifest.json</a>.</p>\n' > ./pages_work/index.html
+
+      - name: Upload GitHub Pages artifact
+        if: env.SKIP_PUBLISH != 'true'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./pages_work
+
       - name: Publish GitHub Release with .dat files
         if: env.SKIP_PUBLISH != 'true'
         env:
@@ -230,3 +254,15 @@ jobs:
             git commit -m "chore: regenerate v2rayN routing presets [skip ci]"
             git push origin main
           fi
+
+  deploy-pages:
+    needs: build
+    if: needs.build.outputs.skip_publish != 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy sing-box .srs to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

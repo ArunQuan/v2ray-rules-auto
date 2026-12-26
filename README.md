@@ -19,10 +19,10 @@
 
 ## 方式一：Windows 一键自动配置脚本（推荐，换新电脑 10 秒搞定）
 
-在任何 Windows 电脑上打开 **PowerShell**，复制下面一行命令回车即可（纯系统自带 PowerShell 原生运行，自动备份原配置、绝不改动你的节点与订阅、自动写入全部三个地址 + 24 小时自动更新 + `IPOnDemand` + 防泄露 DNS + 下载校验最新 Geo 文件）：
+在任何 Windows 电脑上打开 **PowerShell**，复制下面一行命令回车即可（纯系统自带 PowerShell 原生运行，自动备份原配置、绝不改动你的节点与订阅、自动写入全部三个地址 + 每周 168 小时自动更新 + `IPIfNonMatch` + 极速防泄露 DNS + TUN `mixed` 栈 + 下载校验最新 Geo 文件）：
 
 ```powershell
-irm https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/scripts/setup-v2rayN.ps1 -OutFile "$env:TEMP\setup-v2rayN.ps1"; powershell -ExecutionPolicy Bypass -File "$env:TEMP\setup-v2rayN.ps1"
+irm https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/scripts/setup-v2rayN.ps1 | iex
 ```
 
 > - 如果想**先只读预览**不改动任何文件，把命令最后加上 `-DryRun` 即可。
@@ -42,16 +42,17 @@ irm https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/scripts/set
   ```text
   https://github.com/ArunQuan/v2ray-rules-auto/releases/latest/download/{0}.dat
   ```
-- **sing-box ruleset 文件来源（sing-box / TUN 用 `.srs`）**：
+- **sing-box ruleset 文件来源（sing-box / TUN 用 `.srs`，托管于 GitHub Pages 独立静态 CDN，彻底绕开 `raw.githubusercontent.com` 并发 503 限流）**：
   ```text
-  https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/release/sing-box/rule-set-{0}/{1}.srs
+  https://arunquan.github.io/v2ray-rules-auto/sing-box/rule-set-{0}/{1}.srs
   ```
+  > 备用 jsDelivr CDN 地址：`https://cdn.jsdelivr.net/gh/ArunQuan/v2ray-rules-auto@release/sing-box/rule-set-{0}/{1}.srs`
 - **路由规则集来源**：
   ```text
   https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/v2rayN/template.json
   ```
 
-顺手把同一页面的 **「自动更新 Geo 文件的间隔」** 改成 `24`（每 24 小时自动更新一次），点右下角 **「确定」** 保存。
+顺手把同一页面的 **「自动更新 Geo 文件的间隔」** 改成 `168`（每周自动更新一次，避免后台频繁覆写），点右下角 **「确定」** 保存。
 
 ### 第 2 步：下载最新规则库
 
@@ -63,8 +64,8 @@ irm https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/scripts/set
 
 点顶部 **「设置」→「路由设置」**：
 1. 点左上角 **「一键导入规则集」**，列表里会新增四套预设：
-   - **`智能分流（仅去国外广告）`**（推荐主力：国内全放行零误杀，仅拦海外广告）
-   - **`智能分流（无去广告）`**（完全不拦任何广告的纯净版）
+   - **`Auto-v4.1-智能分流（国内外精准去广告·极速）`**（推荐主力：国内外精准纯广告拦截、零电商/图片误杀、零 11s 转圈）
+   - **`Auto-v4.1-智能分流（无去广告·极限低延迟）`**（完全不拦任何广告的纯净极速版）
    - **`全局代理`**（美区账号绑卡或需要全部流量走国外时临时切换）
    - **`仅代理被墙`**（备用黑名单模式）
 2. **勾选 `Auto-v4.1-智能分流（国内外精准去广告·极速）`**（或追求完全无过滤的 **`Auto-v4.1-智能分流（无去广告·极限低延迟）`**，把以前旧的规则取消勾选）。
