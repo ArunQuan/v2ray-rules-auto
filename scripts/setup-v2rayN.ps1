@@ -6,7 +6,7 @@
     1. Auto-locates v2rayN folder (running process, common folders, or folder picker);
     2. Backs up existing guiNConfig.json before editing (never touches your proxy nodes or subscriptions);
     3. Writes Geo (.dat) / GitHub Pages sing-box (.srs) / Auto-v4.1 routing template URLs into ConstItem & weekly (168h) auto-update in GuiItem;
-    4. Configures ultra-low-latency DNS (dual bare-UDP domestic + encrypted-tunnel TCP-53 remote + geoip:cn fallback + BlockAAAA + ServeStale + ParallelQuery) and upgrades TUN stack gvisor -> mixed;
+    4. Configures ultra-low-latency DNS (dual bare-UDP domestic + encrypted-tunnel TCP-53 remote + geoip:cn fallback + BlockAAAA + ServeStale + ParallelQuery) and keeps TUN stack on stable gvisor;
     5. Downloads latest geoip.dat / geosite.dat with SHA-256 verification.
 .EXAMPLE
     irm https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/scripts/setup-v2rayN.ps1 | iex
@@ -227,12 +227,12 @@ if ($UltraFastFakeIP) {
     Set-JsonProp -Obj $simpleDns -Name "GlobalFakeIp" -Value $false
 }
 
-# 4. Upgrade TUN stack from user-space gvisor to mixed (native Windows kernel TCP stack for faster checkout bursts)
-$tunUpgraded = $false
+# 4. Keep TUN stack on gvisor (sing-box 1.14.x mixed stack can silently stall on Windows 11 after S3 sleep/wake)
+$tunStabilized = $false
 if ($null -ne $cfg.PSObject.Properties["TunModeItem"] -and $null -ne $cfg.TunModeItem) {
-    if ($cfg.TunModeItem.Stack -eq "gvisor") {
-        Set-JsonProp -Obj $cfg.TunModeItem -Name "Stack" -Value "mixed"
-        $tunUpgraded = $true
+    if ($cfg.TunModeItem.Stack -eq "mixed") {
+        Set-JsonProp -Obj $cfg.TunModeItem -Name "Stack" -Value "gvisor"
+        $tunStabilized = $true
     }
 }
 
@@ -252,8 +252,8 @@ Write-Host "  - SimpleDNSItem.ParallelQuery           : true (parallel DNS race)
 if ($UltraFastFakeIP) {
     Write-Host "  - SimpleDNSItem.FakeIP                  : true (GlobalFakeIp=false, 0.1ms overseas DNS)"
 }
-if ($tunUpgraded) {
-    Write-Host "  - TunModeItem.Stack                     : gvisor -> mixed (native kernel TCP stack)"
+if ($tunStabilized) {
+    Write-Host "  - TunModeItem.Stack                     : mixed -> gvisor (avoid Windows 11 sleep/wake TUN stall)"
 }
 
 $geoDir = Resolve-GeoTargetDir -RootDir $targetDir

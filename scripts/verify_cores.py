@@ -374,7 +374,7 @@ def _translate_preset_like_v2rayn(
             "optimistic": True,
         },
         "inbounds": [
-            {"type": "tun", "tag": "tun", "interface_name": "tun0", "address": ["172.18.0.1/30"], "stack": "mixed", "auto_route": True, "strict_route": True}
+            {"type": "tun", "tag": "tun", "interface_name": "tun0", "address": ["172.18.0.1/30"], "stack": "gvisor", "auto_route": True, "strict_route": True}
         ],
         "outbounds": [
             {"type": "direct", "tag": "direct"},

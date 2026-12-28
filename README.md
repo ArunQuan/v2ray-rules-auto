@@ -10,7 +10,7 @@
 - **极限低延迟 DNS & TUN 调优**：
   - 国内直连用 `223.5.5.5,119.29.29.29` 并行裸 UDP（3~15 ms，省 DoH 握手）+ `DirectExpectedIPs=geoip:cn` 防污染回退；
   - 海外走代理加密隧道内裸 TCP 53（`tcp://1.1.1.1,tcp://8.8.8.8`），零套娃 TLS 握手、不依赖节点 UDP 转发；
-  - 开启 `IPIfNonMatch`（已知国内外与纯广告零前置 resolve 等待，未知域名才按 `geoip:cn` 二次判断）+ `BlockAAAAQuery` + `ServeStale`（乐观缓存 0.2 ms 瞬返）+ `ParallelQuery`（双 DNS 竞速）+ TUN `mixed` 内核 TCP 栈；海外抢单还可在脚本加 `-UltraFastFakeIP` 将海外首包 DNS 压到 `0.1 ms`。
+  - 开启 `IPIfNonMatch`（已知国内外与纯广告零前置 resolve 等待，未知域名才按 `geoip:cn` 二次判断）+ `BlockAAAAQuery` + `ServeStale`（乐观缓存 0.2 ms 瞬返）+ `ParallelQuery`（双 DNS 竞速）+ TUN 稳定 `gvisor` 栈；海外抢单还可在脚本加 `-UltraFastFakeIP` 将海外首包 DNS 压到 `0.1 ms`。
 - **大流量直连保护 & 选择性 QUIC**：
   - `BitTorrent` 与 `geosite:category-public-tracker` 强制直连；`geosite:cn` / `.cn` / `apple-cn` / `microsoft@cn` / `steam@cn` / `category-games@cn` / `category-game-platforms-download@cn` 直连并完整保留国内 HTTP/3 QUIC；
   - 仅对海外流量阻断 UDP/443，强制稳定 TCP；苹果双账号（Apple TV+ / Intelligence / News / 外区播客走代理，常规 App Store / iCloud 走国内直连）与未知域名 `geoip:cn` 二次判断全部保留。
@@ -19,7 +19,7 @@
 
 ## 方式一：Windows 一键自动配置脚本（推荐，换新电脑 10 秒搞定）
 
-在任何 Windows 电脑上打开 **PowerShell**，复制下面一行命令回车即可（纯系统自带 PowerShell 原生运行，自动备份原配置、绝不改动你的节点与订阅、自动写入全部三个地址 + 每周 168 小时自动更新 + `IPIfNonMatch` + 极速防泄露 DNS + TUN `mixed` 栈 + 下载校验最新 Geo 文件）：
+在任何 Windows 电脑上打开 **PowerShell**，复制下面一行命令回车即可（纯系统自带 PowerShell 原生运行，自动备份原配置、绝不改动你的节点与订阅、自动写入全部三个地址 + 每周 168 小时自动更新 + `IPIfNonMatch` + 极速防泄露 DNS + TUN 稳定 `gvisor` 栈 + 下载校验最新 Geo 文件）：
 
 ```powershell
 irm https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/scripts/setup-v2rayN.ps1 | iex
@@ -82,7 +82,7 @@ irm https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/scripts/set
   - **禁止 AAAA 查询（`BlockAAAAQuery`）**：开启（无 IPv6 代理时砍半海外 DNS 查询）
   - **乐观缓存（`ServeStale`）**：开启（缓存过期 0.2ms 瞬返并后台静默刷新）
   - **并行查询（`ParallelQuery`）**：开启（双 DNS 竞速）
-- 顺手在 **「设置 → TUN 模式设置」** 中把 **协议栈（Stack）** 从 `gvisor` 改为 **`mixed`**（TCP 走 Windows 内核原生栈，抢单/高并发延迟更低）。
+- **「设置 → TUN 模式设置」** 中建议保持 **协议栈（Stack）为 `gvisor`**（Windows 11 频繁休眠唤醒下比 `mixed` 更稳、不易静默断流；平时仅浏览器上网/下单也可以直接用系统代理 10808 端口）。
 - 点 **「确定」** 保存。
 
 ### 第 5 步：开始使用
