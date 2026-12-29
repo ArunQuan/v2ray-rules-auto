@@ -37,7 +37,9 @@ CN_DNS_DOMAINS = [
     "domain:alidns.com",
     "domain:doh.pub",
     "domain:dot.pub",
-    "domain:360.cn",
+    "full:doh.360.cn",
+    "full:dot.360.cn",
+    "full:sdns.360.cn",
     "domain:onedns.net",
 ]
 
@@ -223,26 +225,26 @@ ADBLOCK_PROTECTED_SUBSTRINGS = (
     "bilivideo",
 )
 
-APPLE_OVERSEAS_DOMAINS = [
+APPLE_ALL_PROXY_DOMAINS = [
+    # All Apple servers via proxy (App Store downloads, iCloud, updates, Apple ID, TV+, Intelligence, News, Podcasts)
+    "geosite:apple-cn",
     "geosite:apple-tvplus",
     "geosite:apple-intelligence",
     "geosite:icloudprivaterelay",
-    "domain:guzzoni.apple.com",
-    "domain:smoot.apple.com",
-    "domain:gspe1-ssl.ls.apple.com",
-    "domain:apple-relay.apple.com",
+    "domain:apple.com",
+    "domain:icloud.com",
+    "domain:icloud-content.com",
+    "domain:cdn-apple.com",
+    "domain:mzstatic.com",
+    "domain:aaplimg.com",
+    "domain:me.com",
+    "domain:apple-cloudkit.com",
+    "domain:apple-dns.net",
+    "domain:apple.news",
+    "domain:itunes.com",
     "domain:apple-relay.cloudflare.com",
     "domain:apple-relay.fastly-edge.com",
     "domain:cp4.cloudflare.com",
-    "domain:apple.news",
-    "domain:news-assets.apple.com",
-    "domain:news-client.apple.com",
-    "domain:news-client-search.apple.com",
-    "domain:news-edge.apple.com",
-    "domain:news-events.apple.com",
-    "full:podcasts.apple.com",
-    "full:bookkeeper.itunes.apple.com",
-    "full:play.itunes.apple.com",
 ]
 
 # Split strictly into region-qualified geosites (*@cn) vs non-region items.
@@ -474,8 +476,9 @@ def build_whitelist(
         {
             "outboundTag": "proxy",
             "enabled": True,
-            "remarks": "Apple海外专属服务代理（Apple TV+/Intelligence/News/外区播客）",
-            "domain": APPLE_OVERSEAS_DOMAINS,
+            "remarks": "Apple全系服务代理(TCP；含App Store下载/iCloud/系统更新/Apple ID/TV+/Intelligence)",
+            "domain": APPLE_ALL_PROXY_DOMAINS,
+            "network": "tcp",
         },
         {
             "outboundTag": "proxy",
@@ -485,14 +488,8 @@ def build_whitelist(
         },
     ])
 
-    if not strict_ads:
-        rules.append({
-            "outboundTag": "proxy",
-            "enabled": True,
-            "remarks": "Google全部代理(TCP；避免geosite:cn误收的Google子域走直连，UDP443落底部阻断)",
-            "domain": ["geosite:google"],
-            "network": "tcp",
-        })
+    # Keep whitelist.json and whitelist-noad.json 100% structurally identical for all non-ad traffic
+    # (googleapis.cn / gstatic.cn stay direct in both editions; doubleclick/google.com go proxy in noad).
 
     # 国内全生态与大流量CDN直连：完整保留国内HTTP/3 QUIC加速
     rules.extend([
@@ -519,12 +516,6 @@ def build_whitelist(
             "enabled": True,
             "remarks": "微软更新/联网检测/BT Tracker直连（非区域独立组）",
             "domain": CN_NON_REGION_DIRECT_DOMAINS,
-        },
-        {
-            "outboundTag": "direct",
-            "enabled": True,
-            "remarks": "Apple国内节点直连（App Store下载/更新/国区iCloud满速）",
-            "domain": ["geosite:apple-cn"],
         },
     ])
 
@@ -681,8 +672,8 @@ def build_blacklist(
         {
             "outboundTag": "proxy",
             "enabled": True,
-            "remarks": "Apple海外专属服务代理",
-            "domain": APPLE_OVERSEAS_DOMAINS,
+            "remarks": "Apple全系服务代理",
+            "domain": APPLE_ALL_PROXY_DOMAINS,
         },
         {
             "outboundTag": "proxy",
@@ -697,7 +688,6 @@ def build_blacklist(
             "domain": [
                 "geosite:cn",
                 "geosite:tld-cn",
-                "geosite:apple-cn",
                 *CN_REGION_CDN_GEOSITES,
             ],
         },
@@ -789,7 +779,7 @@ def build_template() -> dict:
                 "url": f"{RAW_BASE}/blacklist.json",
             },
         ],
-        "version": "Auto-v4.1",
+        "version": "Auto-v4.2",
     }
 
 
@@ -843,7 +833,7 @@ def main() -> None:
         ),
     )
     write_json(OUT_DIR / "template.json", build_template())
-    print("Generated Auto-v4.1 v2rayN routing presets successfully.")
+    print("Generated Auto-v4.2 v2rayN routing presets successfully.")
 
 
 if __name__ == "__main__":

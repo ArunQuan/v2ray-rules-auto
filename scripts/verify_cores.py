@@ -135,7 +135,28 @@ def check_v2rayn_tun_dns_safety() -> None:
             ):
                 if protected in domains:
                     raise RuntimeError(f"{name}[{idx}] leaked protected e-commerce/analytics domain: {protected}")
-    print("[OK] v2rayN sing-box TUN DNS, duplicate-tag guard & zero-false-positive strict-ad audit passed")
+
+            # Guard 5: No earlier direct domain/full rule may shadow any pure-ad entry (e.g. old domain:360.cn bug).
+            earlier_direct_suffix: set[str] = set()
+            earlier_direct_exact: set[str] = set()
+            for prev in raw_rules[:idx]:
+                if not prev.get("enabled", True) or prev.get("outboundTag") != "direct":
+                    continue
+                for pd in prev.get("domain") or []:
+                    if pd.startswith("domain:"):
+                        earlier_direct_suffix.add(pd[7:].lower())
+                    elif pd.startswith("full:"):
+                        earlier_direct_exact.add(pd[5:].lower())
+            shadowed = []
+            for ad in domains:
+                val = ad.split(":", 1)[1].lower() if ":" in ad else ad.lower()
+                if val in earlier_direct_exact or any(val == s or val.endswith("." + s) for s in earlier_direct_suffix):
+                    shadowed.append(ad)
+            if shadowed:
+                raise RuntimeError(
+                    f"{name}[{idx}] has {len(shadowed)} ad rules shadowed by earlier direct rules: {shadowed[:8]}"
+                )
+    print("[OK] v2rayN sing-box TUN DNS, duplicate-tag guard, zero-shadow adblock & strict-ad audit passed")
 
 
 def test_xray(xray_bin: Path, asset_dir: Path) -> None:

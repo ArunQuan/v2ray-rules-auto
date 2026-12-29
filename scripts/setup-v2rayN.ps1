@@ -5,7 +5,7 @@
     Pure Windows PowerShell 5.1+ native script (100% ASCII, no BOM, safe for both `irm | iex` and local execution):
     1. Auto-locates v2rayN folder (running process, common folders, or folder picker);
     2. Backs up existing guiNConfig.json before editing (never touches your proxy nodes or subscriptions);
-    3. Writes Geo (.dat) / GitHub Pages sing-box (.srs) / Auto-v4.1 routing template URLs into ConstItem & weekly (168h) auto-update in GuiItem;
+    3. Writes Geo (.dat) / GitHub Pages sing-box (.srs) / Auto-v4.2 routing template URLs into ConstItem & weekly (168h) auto-update in GuiItem;
     4. Configures ultra-low-latency DNS (dual bare-UDP domestic + encrypted-tunnel TCP-53 remote + geoip:cn fallback + BlockAAAA + ServeStale + ParallelQuery) and keeps TUN stack on stable gvisor;
     5. Downloads latest geoip.dat / geosite.dat with SHA-256 verification.
 .EXAMPLE
@@ -308,5 +308,5 @@ Write-Host ""
 Write-Host "================ Done! Final Step in v2rayN ================" -ForegroundColor Green
 Write-Host "1. Re-open v2rayN;"
 Write-Host "2. Settings -> Routing Setting -> Import rulesets (top-left);"
-Write-Host "3. Select the 'Auto-v4.1' smart routing preset (adblock or noad) and click Confirm!"
+Write-Host "3. Select the 'Auto-v4.2' smart routing preset (adblock or noad) and click Confirm!"
 Write-Host "============================================================" -ForegroundColor Green

@@ -23,35 +23,37 @@
       "domain:alidns.com",
       "domain:doh.pub",
       "domain:dot.pub",
-      "domain:360.cn",
+      "full:doh.360.cn",
+      "full:dot.360.cn",
+      "full:sdns.360.cn",
       "domain:onedns.net"
     ]
   },
   {
     "outboundTag": "proxy",
     "enabled": true,
-    "remarks": "Apple海外专属服务代理（Apple TV+/Intelligence/News/外区播客）",
+    "remarks": "Apple全系服务代理(TCP；含App Store下载/iCloud/系统更新/Apple ID/TV+/Intelligence)",
     "domain": [
+      "geosite:apple-cn",
       "geosite:apple-tvplus",
       "geosite:apple-intelligence",
       "geosite:icloudprivaterelay",
-      "domain:guzzoni.apple.com",
-      "domain:smoot.apple.com",
-      "domain:gspe1-ssl.ls.apple.com",
-      "domain:apple-relay.apple.com",
+      "domain:apple.com",
+      "domain:icloud.com",
+      "domain:icloud-content.com",
+      "domain:cdn-apple.com",
+      "domain:mzstatic.com",
+      "domain:aaplimg.com",
+      "domain:me.com",
+      "domain:apple-cloudkit.com",
+      "domain:apple-dns.net",
+      "domain:apple.news",
+      "domain:itunes.com",
       "domain:apple-relay.cloudflare.com",
       "domain:apple-relay.fastly-edge.com",
-      "domain:cp4.cloudflare.com",
-      "domain:apple.news",
-      "domain:news-assets.apple.com",
-      "domain:news-client.apple.com",
-      "domain:news-client-search.apple.com",
-      "domain:news-edge.apple.com",
-      "domain:news-events.apple.com",
-      "full:podcasts.apple.com",
-      "full:bookkeeper.itunes.apple.com",
-      "full:play.itunes.apple.com"
-    ]
+      "domain:cp4.cloudflare.com"
+    ],
+    "network": "tcp"
   },
   {
     "outboundTag": "proxy",
@@ -61,15 +63,6 @@
       "domain:google.cn",
       "domain:g.cn"
     ]
-  },
-  {
-    "outboundTag": "proxy",
-    "enabled": true,
-    "remarks": "Google全部代理(TCP；避免geosite:cn误收的Google子域走直连，UDP443落底部阻断)",
-    "domain": [
-      "geosite:google"
-    ],
-    "network": "tcp"
   },
   {
     "outboundTag": "direct",
@@ -109,14 +102,6 @@
       "domain:windowsupdate.com",
       "domain:dl.delivery.mp.microsoft.com",
       "domain:officecdn.microsoft.com"
-    ]
-  },
-  {
-    "outboundTag": "direct",
-    "enabled": true,
-    "remarks": "Apple国内节点直连（App Store下载/更新/国区iCloud满速）",
-    "domain": [
-      "geosite:apple-cn"
     ]
   },
   {
