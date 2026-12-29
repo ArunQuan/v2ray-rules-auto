@@ -59,6 +59,7 @@ OVERSEAS_BRAND_GEOSITES_FILTERED = (
     "disney",
     "amazon",
     "paypal",
+    "category-cn-expat",
 )
 
 # Protobuf Domain.Type enum in v2ray/xray geosite.dat
@@ -201,6 +202,32 @@ def _collapse_suffixes(domains: set[str]) -> list[str]:
     return sorted(kept)
 
 
+def _load_custom_proxy_domains() -> tuple[set[str], set[str]]:
+    """Read custom-proxy.txt so custom proxy entries are enforced in strict geosite DNS isolation."""
+    path = ROOT / "custom-proxy.txt"
+    exact: set[str] = set()
+    suffix: set[str] = set()
+    if not path.is_file():
+        return exact, suffix
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        s = raw.split("#", 1)[0].strip()
+        if not s:
+            continue
+        if s.startswith("full:"):
+            d = _norm_host(s[5:])
+            if d and "." in d:
+                exact.add(d)
+        elif s.startswith("domain:"):
+            d = _norm_host(s[7:])
+            if d and "." in d:
+                suffix.add(d)
+        elif ":" not in s:
+            d = _norm_host(s)
+            if d and "." in d:
+                suffix.add(d)
+    return exact, suffix
+
+
 def build_strict_categories(
     gs: dict[str, list[tuple[int, str, list[str]]]],
     policy: dict,
@@ -208,6 +235,11 @@ def build_strict_categories(
     """Compute strictly disjoint CN-STRICT and OVERSEAS-STRICT domain lists."""
     steam_cn_dl = {_norm_host(x["host"]) for x in policy["steam_cn_download_hosts"]}
     dom_indep_suffix = {_norm_host(x) for x in policy["domestic_independent_cn_suffixes"]}
+    dom_split_suffix = {_norm_host(x) for x in policy.get("domestic_split_cn_suffixes", [])}
+    dom_split_exact = {_norm_host(x) for x in policy.get("domestic_split_cn_exact", [])}
+    expat_keep_cn = {_norm_host(x) for x in policy.get("category_cn_expat_domestic_keep_suffixes", [])}
+    cn_noise_strip = {_norm_host(x) for x in policy.get("cn_noise_strip_exact", [])}
+    custom_proxy_exact, custom_proxy_suffix = _load_custom_proxy_domains()
 
     # 1. Build OVERSEAS-STRICT
     ov_suffix: set[str] = set()
@@ -234,6 +266,10 @@ def build_strict_categories(
         for d in policy[key]:
             ov_exact.add(_norm_host(d))
 
+    # Include custom-proxy.txt entries into OVERSEAS-STRICT
+    ov_exact |= custom_proxy_exact
+    ov_suffix |= custom_proxy_suffix
+
     # Full overseas brand geosites (Apple, Microsoft, Google, GitHub, AI, geolocation-!cn, etc.)
     for tag in OVERSEAS_BRAND_GEOSITES_FULL:
         for dtype, dval, _ in gs.get(tag, []):
@@ -250,7 +286,7 @@ def build_strict_categories(
             elif dtype == TYPE_FULL:
                 ov_exact.add(d)
 
-    # Filtered overseas brand geosites (Steam, Sony, Nintendo, Disney, Amazon, PayPal)
+    # Filtered overseas brand geosites (Steam, Sony, Nintendo, Disney, Amazon, PayPal, category-cn-expat)
     for tag in OVERSEAS_BRAND_GEOSITES_FILTERED:
         for dtype, dval, _ in gs.get(tag, []):
             d = _norm_host(dval)
@@ -259,6 +295,8 @@ def build_strict_categories(
             if d in steam_cn_dl:
                 continue
             if _covered(d, set(), dom_indep_suffix):
+                continue
+            if tag == "category-cn-expat" and _covered(d, set(), expat_keep_cn):
                 continue
             if dtype == TYPE_DOMAIN:
                 ov_suffix.add(d)
@@ -276,7 +314,7 @@ def build_strict_categories(
                 *policy["microsoft_force_proxy_suffixes"],
                 *policy["google_force_proxy_suffixes"],
             )
-        }:
+        } and d not in custom_proxy_suffix:
             ov_suffix.discard(d)
     for d in list(ov_exact):
         if d in steam_cn_dl:
@@ -296,28 +334,52 @@ def build_strict_categories(
         for s in _suffixes(d):
             protected_ancestors.add(s)
 
-    # 2. Build CN-STRICT (100% disjoint from OVERSEAS-STRICT, overseas ancestors, overseas ads, Steam CN DL, bare TLDs)
+    # 2. Build CN-STRICT from BOTH gs["cn"] AND gs["geolocation-cn"] (recovers 1,200+ explicit .cn banks/gov
+    #    that Loyalsoldier deduplicated out of `cn` in favor of bare `tld-cn`, while NEVER allowing bare `.cn`!)
     cn_suffix: set[str] = set()
     cn_exact: set[str] = set()
 
-    for d in dom_indep_suffix:
+    for d in dom_indep_suffix | dom_split_suffix:
         if d and "." in d:
             cn_suffix.add(d)
-
-    for dtype, dval, _ in gs.get("cn", []):
-        d = _norm_host(dval)
-        if not d or "." not in d:
-            continue
-        if dtype == TYPE_DOMAIN:
-            cn_suffix.add(d)
-        elif dtype == TYPE_FULL:
+    for d in dom_split_exact:
+        if d and "." in d:
             cn_exact.add(d)
+
+    for tag in ("cn", "geolocation-cn"):
+        for dtype, dval, _ in gs.get(tag, []):
+            d = _norm_host(dval)
+            if not d or "." not in d:
+                continue
+            if d in cn_noise_strip:
+                continue
+            if dtype == TYPE_DOMAIN:
+                cn_suffix.add(d)
+            elif dtype == TYPE_FULL:
+                cn_exact.add(d)
+
+    # Hard DNS-isolation gate for custom-proxy.txt:
+    # If a user adds a subdomain of a broad domestic parent (e.g. full:foo.baidu.com under baidu.com),
+    # v2rayN SimpleDNS cannot isolate its DNS without breaking all of baidu.com -> FAIL FAST instead of silently leaking!
+    custom_dns_conflicts: list[str] = []
+    for cd in sorted(custom_proxy_exact | custom_proxy_suffix):
+        parts = cd.split(".")
+        strict_parents = [".".join(parts[i:]) for i in range(1, len(parts))]
+        hit_parents = [p for p in strict_parents if p in cn_suffix and p not in protected_suffix]
+        if hit_parents:
+            custom_dns_conflicts.append(f"  {cd} is covered by domestic CN-STRICT parent {hit_parents[0]}")
+    if custom_dns_conflicts:
+        raise RuntimeError(
+            "CUSTOM_PROXY_DNS_CONFLICT: custom-proxy.txt contains subdomain(s) under broad domestic CN-STRICT parent(s); "
+            "under v2rayN SimpleDNS this would send their DNS to domestic DNS. Split the parent explicitly in policy.json "
+            "or remove the conflicting custom-proxy entry:\n" + "\n".join(custom_dns_conflicts)
+        )
 
     # Enforce strict mathematical disjointness on CN-STRICT
     withheld_parents: list[str] = []
     safe_cn_suffix: set[str] = set()
     for d in cn_suffix:
-        if d in steam_cn_dl:
+        if d in steam_cn_dl or d in cn_noise_strip:
             continue
         if _covered(d, protected_exact, protected_suffix):
             continue
@@ -332,6 +394,7 @@ def build_strict_categories(
     safe_cn_exact = sorted(
         d for d in cn_exact
         if d not in steam_cn_dl
+        and d not in cn_noise_strip
         and not _covered(d, protected_exact, protected_suffix)
         and not _covered(d, set(), cn_suffix_set)
     )

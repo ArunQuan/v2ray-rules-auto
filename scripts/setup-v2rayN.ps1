@@ -1,31 +1,30 @@
 <#
 .SYNOPSIS
-    One-click v2rayN Policy v1.0 setup for ArunQuan/v2ray-rules-auto (Auto-v5.0 Unified).
+    One-click v2rayN Policy v1.1 setup for ArunQuan/v2ray-rules-auto (Auto-v5.1 Unified).
 .DESCRIPTION
     Pure Windows PowerShell 5.1+ native script (100% ASCII, no BOM, safe for both `irm | iex` and local execution):
     1. Auto-locates v2rayN folder (running process, common folders, or folder picker);
-    2. Pre-downloads & SHA-256 verifies BOTH geoip.dat and geosite.dat (with Policy v1.0 cn-strict/overseas-strict)
+    2. Pre-downloads & SHA-256 verifies BOTH geoip.dat and geosite.dat (with Policy v1.1 CN-STRICT/OVERSEAS-STRICT)
        from ONE pinned GitHub Release tag FIRST while v2rayN & proxy are STILL running;
-    3. Gracefully closes running v2rayN via CloseMainWindow() so Windows system proxy is torn down cleanly;
-    4. Backs up guiNConfig.json (never touches proxy nodes, subscriptions, or personal settings) and writes
-       Policy v1.0 Auto-v5.0 settings (DomainStrategy=AsIs, DirectExpectedIPs="", BootstrapDNS=tcp://1.1.1.1,
+    3. Verifies geosite.dat actually contains CN-STRICT & OVERSEAS-STRICT tags before touching guiNConfig.json
+       (if pre-download fails and existing local geosite.dat lacks strict tags, safely aborts without breaking config);
+    4. Gracefully closes running v2rayN via CloseMainWindow() so Windows system proxy is torn down cleanly;
+    5. Backs up guiNConfig.json (never touches proxy nodes, subscriptions, or personal settings) and writes
+       Policy v1.1 Auto-v5.1 settings (DomainStrategy=AsIs, DirectExpectedIPs="", BootstrapDNS=tcp://1.1.1.1,
        ParallelQuery=false, UseSystemHosts=false, AddCommonHosts=false, GlobalFakeIp=false, TunModeItem.Stack=gvisor);
-    5. Atomically swaps both pre-verified .dat files with FULL rollback on failure:
+    6. Atomically swaps both pre-verified .dat files with FULL fault-isolated rollback on failure:
        restores previous .dat files, deletes any partial first-install .dat file, AND restores guiNConfig.json!
 .EXAMPLE
-    irm https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/scripts/setup-v2rayN.ps1 | iex
-.EXAMPLE
-    & ([scriptblock]::Create((irm https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/scripts/setup-v2rayN.ps1))) -DryRun
-.EXAMPLE
-    & ([scriptblock]::Create((irm https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/scripts/setup-v2rayN.ps1))) -SkipGeoDownload
-.EXAMPLE
-    .\setup-v2rayN.ps1 -V2rayNDir "D:\v2rayN-windows-64" -BlockIPv6
+    Invoke-WebRequest -Uri "https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/scripts/setup-v2rayN.ps1" -OutFile "$env:TEMP\setup-v2rayN.ps1" -UseBasicParsing
+    & "$env:TEMP\setup-v2rayN.ps1" -DryRun
+    & "$env:TEMP\setup-v2rayN.ps1"
 #>
 [CmdletBinding()]
 param(
     [string]$V2rayNDir = "",
     [string]$Proxy = "",
     [switch]$SkipGeoDownload,
+    [switch]$ForceConfigOnly,
     [switch]$UltraFastFakeIP,
     [switch]$EnableParallelQuery,
     [switch]$BlockIPv6,
@@ -181,6 +180,21 @@ function Resolve-PinnedReleaseTag {
     throw "Unable to resolve a pinned Release tag from $LatestPageUrl"
 }
 
+function Test-GeositeHasStrictTags {
+    param([string]$Path)
+    if (-not (Test-Path $Path)) { return $false }
+    try {
+        $bytes = [System.IO.File]::ReadAllBytes($Path)
+        if ($bytes.Length -lt 1024) { return $false }
+        $latin1 = [System.Text.Encoding]::GetEncoding("ISO-8859-1").GetString($bytes)
+        $sigCn = "$([char]0x0A)$([char]0x09)CN-STRICT"
+        $sigOv = "$([char]0x0A)$([char]0x0F)OVERSEAS-STRICT"
+        return ($latin1.Contains($sigCn) -and $latin1.Contains($sigOv))
+    } catch {
+        return $false
+    }
+}
+
 function Resolve-GeoTargetDir {
     param([string]$RootDir)
     foreach ($rel in @("bin", "bin\xray", "")) {
@@ -244,7 +258,7 @@ function Stop-V2rayNGracefully {
 
 Write-Host ""
 Write-Host "===========================================================" -ForegroundColor Magenta
-Write-Host "  v2rayN Auto-v5.0 Policy v1.0 Setup (ArunQuan/v2ray-rules-auto)" -ForegroundColor Magenta
+Write-Host "  v2rayN Auto-v5.1 Policy v1.1 Setup (ArunQuan/v2ray-rules-auto)" -ForegroundColor Magenta
 Write-Host "===========================================================" -ForegroundColor Magenta
 
 $targetDir = Find-V2rayNDir -Hint $V2rayNDir
@@ -258,7 +272,7 @@ if (-not (Test-Path $configPath)) {
 
 $geoDir = Resolve-GeoTargetDir -RootDir $targetDir
 
-Write-Info "Target Policy v1.0 Auto-v5.0 settings:"
+Write-Info "Target Policy v1.1 Auto-v5.1 settings:"
 Write-Host "  - ConstItem.GeoSourceUrl                : $GeoSourceUrl"
 Write-Host "  - ConstItem.SrsSourceUrl                : $SrsSourceUrl"
 Write-Host "  - ConstItem.RouteRulesTemplateSourceUrl : $TemplateSourceUrl"
@@ -311,13 +325,28 @@ try {
                 if ($actualHash -ne $expectedHash) {
                     throw "$fname SHA-256 mismatch! expected=$expectedHash actual=$actualHash"
                 }
+                if ($fname -eq "geosite.dat" -and -not (Test-GeositeHasStrictTags -Path $datTmp)) {
+                    throw "Downloaded geosite.dat is missing required Policy v1.1 tags (CN-STRICT / OVERSEAS-STRICT)!"
+                }
                 $staged[$fname] = $datTmp
                 Write-Ok "Verified staged file: $fname (release $pinnedTag)"
             }
         } catch {
             $staged.Clear()
-            Write-Warn "Geo file pre-download skipped (existing .dat files will be kept untouched): $($_.Exception.Message)"
-            Write-Warn "IMPORTANT: Update GeoFiles inside v2rayN (Help -> Check for updates) BEFORE importing Auto-v5.0 routing!"
+            Write-Warn "Geo file pre-download failed: $($_.Exception.Message)"
+        }
+    }
+
+    # Compatibility Gate: refuse to switch guiNConfig.json if neither staged nor existing local geosite.dat has strict tags!
+    if ($staged.Count -lt $datNames.Count) {
+        $existingGeosite = Join-Path $geoDir "geosite.dat"
+        if (Test-GeositeHasStrictTags -Path $existingGeosite) {
+            Write-Ok "Existing local geosite.dat already contains CN-STRICT & OVERSEAS-STRICT tags; safe to update config."
+        } elseif ($ForceConfigOnly) {
+            Write-Warn "ForceConfigOnly set: proceeding even though local geosite.dat lacks CN-STRICT/OVERSEAS-STRICT."
+            Write-Warn "You MUST update GeoFiles inside v2rayN BEFORE importing Auto-v5.1 routing!"
+        } else {
+            throw "Aborted safely (guiNConfig.json untouched): neither downloaded nor local geosite.dat contains CN-STRICT & OVERSEAS-STRICT tags required by Auto-v5.1. Retry with working proxy (-Proxy http://127.0.0.1:10808) or pass -ForceConfigOnly."
         }
     }
 
@@ -433,6 +462,6 @@ Write-Host ""
 Write-Host "================ Done! Final Steps in v2rayN ================" -ForegroundColor Green
 Write-Host "1. Re-open v2rayN (prefer server IP for proxy nodes, keeping TLS SNI intact);"
 Write-Host "2. Help -> Check for updates -> Update GeoFiles (pulls geosite-cn-strict.srs & geosite-overseas-strict.srs);"
-Write-Host "3. Settings -> Routing Setting -> Import rulesets (top-left) -> Enable 'Auto-v5.0' & Confirm!"
-Write-Host "   (Policy v1.0 requires updated geosite.dat/.srs BEFORE enabling Auto-v5.0 routing.)"
+Write-Host "3. Settings -> Routing Setting -> Import rulesets (top-left) -> Enable 'Auto-v5.1' & Confirm!"
+Write-Host "   (Policy v1.1 requires updated geosite.dat/.srs BEFORE enabling Auto-v5.1 routing.)"
 Write-Host "=============================================================" -ForegroundColor Green

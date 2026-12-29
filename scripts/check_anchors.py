@@ -413,7 +413,10 @@ def run_dual_core_dns_fault_matrix(
                 records[host].append(name)
             cur_mode = mode_holder["mode"]
             if tcp and cur_mode == "timeout":
-                time.sleep(8)
+                for _ in range(35):
+                    if mode_holder["mode"] != "timeout":
+                        break
+                    time.sleep(0.2)
                 return b""
             if tcp and cur_mode == "fail":
                 return q[:2] + bytes.fromhex("81820001000000000000") + q[12 : i + 5]
@@ -442,6 +445,8 @@ def run_dual_core_dns_fault_matrix(
                         res = build_reply(q)
                         if res:
                             c.sendall(len(res).to_bytes(2, "big") + res)
+                        else:
+                            return
             except OSError:
                 pass
 
@@ -544,8 +549,22 @@ def run_dual_core_dns_fault_matrix(
         "dcn01.ps5.update.playstation.net", "captive.apple.com", "time.apple.com",
         "www.apple.com.cn", "googleapis.cn", "oneclient.sfx.ms", "store.steampowered.com",
         "cache1-lax1.steamcontent.com", "kimi.ai", "unknown-29271.cn", "unlisted-5629.org",
+        "iam.ae-ad-1.myhuaweicloud.com", "ap-singapore.tencentcos.com", "global.market.xiaomi.com",
+        "c.mi.com", "ap-southeast-1.aliyuncs.com", "cncc.bingj.com", "www.java.com", "dl.acm.org",
         "alibaba.cdn.steampipe.steamcontent.com", "steampipe.steamcontent.tnkjmec.com",
-        "www.baidu.com", "www.icbc.com.cn", "www.taobao.com", "kimi.com",
+        "www.baidu.com", "www.icbc.com.cn", "www.12315.cn", "www.bankofbeijing.com.cn",
+        "www.mi.com", "api.installer.xiaomi.com", "iam.cn-north-4.myhuaweicloud.com",
+        "ap-guangzhou.tencentcos.com", "oss-cn-hangzhou.aliyuncs.com", "www.taobao.com",
+    ]
+
+    stateful_keys = [
+        "iam.ae-ad-1.myhuaweicloud.com", "ap-singapore.tencentcos.com", "global.market.xiaomi.com",
+        "c.mi.com", "ap-southeast-1.aliyuncs.com", "cncc.bingj.com", "www.java.com", "dl.acm.org",
+        "cn.bing.com", "captive.apple.com", "time.apple.com", "googleapis.cn",
+        "store.steampowered.com", "cache1-lax1.steamcontent.com", "unknown-29271.cn", "unlisted-5629.org",
+        "www.baidu.com", "www.12315.cn", "www.bankofbeijing.com.cn", "www.mi.com",
+        "api.installer.xiaomi.com", "iam.cn-north-4.myhuaweicloud.com", "ap-guangzhou.tencentcos.com",
+        "alibaba.cdn.steampipe.steamcontent.com",
     ]
 
     cores: list[tuple[str, Path]] = [("xray", xray_bin)]
@@ -554,11 +573,12 @@ def run_dual_core_dns_fault_matrix(
 
     try:
         for core_name, core_bin in cores:
-            for mode in ("normal", "fail", "refused", "timeout", "recovery"):
-                mode_holder["mode"] = "normal" if mode == "recovery" else mode
+            # Part A: Full per-mode matrix (normal & fail test ALL 300+ expectations x A & AAAA; refused tests subset x A & AAAA)
+            for mode in ("normal", "fail", "refused"):
+                mode_holder["mode"] = mode
                 dns_port = find_free_port(udp=True)
                 ready_port = find_free_port()
-                cfg_obj = make_xray_dns_cfg(dns_port, ready_port, mode_holder["mode"]) if core_name == "xray" else make_singbox_dns_cfg(dns_port, mode_holder["mode"])
+                cfg_obj = make_xray_dns_cfg(dns_port, ready_port, mode) if core_name == "xray" else make_singbox_dns_cfg(dns_port, mode)
                 with tempfile.TemporaryDirectory() as td:
                     cfg_path = Path(td) / "dns-test.json"
                     cfg_path.write_text(json.dumps(cfg_obj, ensure_ascii=False), encoding="utf-8")
@@ -579,18 +599,16 @@ def run_dual_core_dns_fault_matrix(
                             if proc.poll() is not None:
                                 raise RuntimeError(f"sing-box DNS harness exited early: {proc.stderr.read() if proc.stderr else ''}")
 
-                        qtypes = [1] if mode in ("timeout", "recovery") else [1, 28]
-                        for qt in qtypes:
+                        for qt in (1, 28):
                             with rec_lock:
                                 records.clear()
                             targets = (
                                 {k: domains[k] for k in subset_keys if k in domains}
-                                if mode in ("refused", "timeout", "recovery")
+                                if mode == "refused"
                                 else domains
                             )
-                            timeout_s = 4.5 if mode == "timeout" else 3.0
                             with concurrent.futures.ThreadPoolExecutor(12) as pool:
-                                res = dict(zip(targets, pool.map(lambda d: ask_dns(dns_port, d, qt, timeout_s), targets)))
+                                res = dict(zip(targets, pool.map(lambda d: ask_dns(dns_port, d, qt, 3.0), targets)))
 
                             bad = []
                             domestic_leaks = 0
@@ -601,9 +619,9 @@ def run_dual_core_dns_fault_matrix(
                                     if any(k.startswith("D") for k in hits):
                                         domestic_leaks += 1
                                         bad.append((d, "DOMESTIC_LEAK", hits[:5], ans))
-                                    elif mode_holder["mode"] == "normal" and (ans <= 0 or not hits):
+                                    elif mode == "normal" and (ans <= 0 or not hits):
                                         bad.append((d, "EXPECTED_REMOTE_OK", hits[:5], ans))
-                                    elif mode_holder["mode"] != "normal" and ans > 0:
+                                    elif mode != "normal" and ans > 0:
                                         bad.append((d, "UNEXPECTED_ANSWER_ON_FAULT", hits[:5], ans))
                                 elif exp == "direct":
                                     if not hits or any(k.startswith("R") for k in hits) or ans <= 0:
@@ -623,6 +641,81 @@ def run_dual_core_dns_fault_matrix(
                             proc.wait(timeout=3)
                         except subprocess.TimeoutExpired:
                             proc.kill()
+
+            # Part B: Single-Process Stateful Transition (NO core restart across normal -> fail -> timeout -> recovery, BOTH A & AAAA!)
+            dns_port = find_free_port(udp=True)
+            ready_port = find_free_port()
+            mode_holder["mode"] = "normal"
+            cfg_obj = make_xray_dns_cfg(dns_port, ready_port, "normal") if core_name == "xray" else make_singbox_dns_cfg(dns_port, "normal")
+            with tempfile.TemporaryDirectory() as td:
+                cfg_path = Path(td) / "dns-stateful.json"
+                cfg_path.write_text(json.dumps(cfg_obj, ensure_ascii=False), encoding="utf-8")
+                env = os.environ.copy()
+                env["XRAY_LOCATION_ASSET"] = str(asset_dir.resolve())
+                proc = subprocess.Popen(
+                    [str(core_bin), "run", "-c", str(cfg_path)],
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                try:
+                    if core_name == "xray":
+                        wait_port_open(ready_port)
+                    else:
+                        time.sleep(1.0)
+                        if proc.poll() is not None:
+                            raise RuntimeError(f"sing-box stateful DNS exited early: {proc.stderr.read() if proc.stderr else ''}")
+
+                    st_targets = {k: domains[k] for k in stateful_keys if k in domains}
+                    for phase in ("normal", "fail", "timeout", "recovery"):
+                        mode_holder["mode"] = "normal" if phase == "recovery" else phase
+                        if phase == "recovery":
+                            time.sleep(0.6)
+                        for qt in (1, 28):
+                            with rec_lock:
+                                records.clear()
+                            workers = 4 if phase == "timeout" else 8
+                            timeout_s = 4.5 if phase in ("timeout", "recovery") else 3.0
+                            with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+                                res = dict(zip(st_targets, pool.map(lambda d: ask_dns(dns_port, d, qt, timeout_s), st_targets)))
+
+                            bad = []
+                            domestic_leaks = 0
+                            remote_observed = 0
+                            for d, exp in st_targets.items():
+                                hits = list(records.get(d, []))
+                                ans = res[d]
+                                if exp == "proxy":
+                                    if any(k.startswith("D") for k in hits):
+                                        domestic_leaks += 1
+                                        bad.append((d, "DOMESTIC_LEAK", hits[:5], ans))
+                                    if any(k.startswith("R") for k in hits):
+                                        remote_observed += 1
+                                    if phase in ("normal", "recovery") and (ans <= 0 or not any(k.startswith("R") for k in hits)):
+                                        bad.append((d, "EXPECTED_REMOTE_RECOVERY_OK", hits[:5], ans))
+                                    elif phase in ("fail", "timeout") and ans > 0:
+                                        bad.append((d, "UNEXPECTED_ANSWER_ON_FAULT", hits[:5], ans))
+                                elif exp == "direct":
+                                    if not hits or any(k.startswith("R") for k in hits) or ans <= 0:
+                                        bad.append((d, "DIRECT_BROKEN", hits[:5], ans))
+                            if phase == "timeout" and remote_observed == 0:
+                                bad.append(("__timeout__", "NO_REMOTE_PROBE_OBSERVED", [], 0))
+                            if bad:
+                                raise AssertionError(
+                                    f"Stateful DNS FAILED ({core_name} phase={phase} qtype={qt}, leaks={domestic_leaks}): {bad[:8]}"
+                                )
+                            cnt = collections.Counter(st_targets.values())
+                            print(
+                                f"[PASS] Stateful-DNS {core_name:<8} phase={phase:<8} qtype={qt:<2} "
+                                f"targets={len(st_targets)} (proxy={cnt['proxy']}, remote_hit={remote_observed}, direct={cnt['direct']}) leaks=0"
+                            )
+                finally:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
     finally:
         for s in sockets_to_close:
             try:
@@ -704,6 +797,8 @@ def main() -> None:
         # TikTok/CapCut/AI/GitHub/Unknown/Epic
         "www.tiktok.com", "ttwebview.com", "byteglb.com", "capcut.com", "chatgpt.com", "kimi.ai", "qwen.ai",
         "api.github.com", "epicgames-download1-1251447533.file.myqcloud.com",
+        "iam.ae-ad-1.myhuaweicloud.com", "ap-singapore.tencentcos.com", "ap-southeast-1.aliyuncs.com",
+        "global.market.xiaomi.com", "c.mi.com", "cncc.bingj.com", "www.java.com", "dl.acm.org",
         "adjust.com", "app.adjust.com", "live-api.hktvmall.com", "www.worldbank.org",
         "unknown-29271.cn", "unlisted-5629.org",
     ]
@@ -742,7 +837,7 @@ def main() -> None:
     run_preset_anchors(args.xray, args.asset_dir, "whitelist.json", "AsIs", all_ad_entries, quiet=True)
     print(f"[PASS] Full pure-ad regression passed {len(all_ad_entries)}/{len(all_ad_entries)}")
 
-    print("[ALL PASS] Auto-v5.0 (Policy v1.0) routing, Steam suite, poisoned-CN-IP, dual-core 0-leak DNS fault matrix & 100% pure-ad regression passed.")
+    print("[ALL PASS] Auto-v5.1 (Policy v1.1) routing, Steam suite, mixed-parent split, poisoned-CN-IP, dual-core stateful 0-leak DNS fault matrix & 100% pure-ad regression passed.")
 
 
 if __name__ == "__main__":

@@ -265,7 +265,7 @@ jobs:
             ./publish/geosite.dat.sha256sum \
             ./publish/manifest.json \
             --title "${RELEASE_NAME}" \
-            --notes "Policy v1.0 (Auto-v5.0): Loyalsoldier ${UPSTREAM_TAG} + disjoint CN-STRICT/OVERSEAS-STRICT; verified with real Xray ${XRAY_VERSION} & sing-box ${SINGBOX_VERSION} dual-core zero-leak DNS fault matrix."
+            --notes "Policy v1.1 (Auto-v5.1): Loyalsoldier ${UPSTREAM_TAG} + single-source disjoint CN-STRICT (cn union geolocation-cn, split mixed clouds/brands) & OVERSEAS-STRICT (incl. category-cn-expat); verified with real Xray ${XRAY_VERSION} & sing-box ${SINGBOX_VERSION} dual-core stateful zero-leak DNS fault matrix."
 
       - name: Prune old releases (keep latest 10)
         if: env.SKIP_PUBLISH != 'true'

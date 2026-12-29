@@ -175,8 +175,9 @@ def validate_custom_conflicts(
     custom_direct: list[str],
     custom_proxy: list[str],
     custom_block: list[str],
+    policy: dict,
 ) -> None:
-    """Abort build immediately if the same target appears in conflicting custom files (Policy v1.0 §6)."""
+    """Abort build immediately on contradictory custom rules or custom-proxy DNS parent leaks."""
     sets = {
         "custom-direct.txt": {_norm_rule_target(x): x for x in custom_direct},
         "custom-proxy.txt": {_norm_rule_target(x): x for x in custom_proxy},
@@ -194,6 +195,24 @@ def validate_custom_conflicts(
         raise RuntimeError(
             "Conflicting custom rules detected (same target assigned contradictory actions); aborting build:\n"
             + "\n".join(conflicts)
+        )
+
+    # Early fail-fast DNS leak check: custom-proxy.txt subdomains under broad domestic parents
+    # cannot be DNS-isolated under v2rayN SimpleDNS without splitting the parent in policy.json.
+    dom_parents = {d.lower().strip(".") for d in policy.get("domestic_independent_cn_suffixes", [])}
+    dns_leaks: list[str] = []
+    for raw_item in custom_proxy:
+        dom = _norm_rule_target(raw_item)
+        parts = dom.split(".")
+        strict_parents = [".".join(parts[i:]) for i in range(1, len(parts))]
+        hit = [p for p in strict_parents if p in dom_parents]
+        if hit:
+            dns_leaks.append(f"  {raw_item} is a subdomain of domestic parent {hit[0]}")
+    if dns_leaks:
+        raise RuntimeError(
+            "CUSTOM_PROXY_DNS_CONFLICT: custom-proxy.txt entry falls under a broad domestic DNS parent; "
+            "routing would proxy it while v2rayN SimpleDNS would still send DNS to domestic DNS:\n"
+            + "\n".join(dns_leaks)
         )
 
 
@@ -665,18 +684,18 @@ def build_whitelist(
 
 
 def build_template(policy: dict) -> dict:
-    """Single unified Policy v1.0 v2rayN smart routing preset (Auto-v5.0)."""
+    """Single unified Policy v1.1 v2rayN smart routing preset (Auto-v5.1)."""
     return {
         "policyVersion": policy["policy_version"],
         "routingItems": [
             {
                 "domainStrategy": "AsIs",
                 "finalOutboundTag": "proxy",
-                "remarks": "智能分流（严格海外优先·Steam国内下载例外·精准去广告）",
+                "remarks": "智能分流（严格海外优先·双端同源·Steam国内下载例外·精准去广告）",
                 "url": f"{RAW_BASE}/whitelist.json",
             }
         ],
-        "version": "Auto-v5.0",
+        "version": "Auto-v5.1",
     }
 
 
@@ -693,7 +712,7 @@ def main() -> None:
     custom_direct = load_custom(ROOT / "custom-direct.txt")
     custom_proxy = load_custom(ROOT / "custom-proxy.txt")
     custom_block = load_custom(ROOT / "custom-block.txt")
-    validate_custom_conflicts(custom_direct, custom_proxy, custom_block)
+    validate_custom_conflicts(custom_direct, custom_proxy, custom_block, policy)
 
     strict_ads = compile_strict_adblock_domains(policy, custom_direct, custom_proxy)
 
@@ -708,7 +727,7 @@ def main() -> None:
         ),
     )
     write_json(OUT_DIR / "template.json", build_template(policy))
-    print(f"Generated unified Auto-v5.0 (Policy v{policy['policy_version']}) v2rayN preset successfully.")
+    print(f"Generated unified Auto-v5.1 (Policy v{policy['policy_version']}) v2rayN preset successfully.")
 
 
 if __name__ == "__main__":
