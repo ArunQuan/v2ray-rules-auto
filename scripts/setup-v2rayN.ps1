@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    One-click v2rayN Policy v1.1 setup for ArunQuan/v2ray-rules-auto (Auto-v5.1 Unified).
+    One-click v2rayN Policy v1.2 setup for ArunQuan/v2ray-rules-auto (Auto-v5.2 Unified).
 .DESCRIPTION
     Pure Windows PowerShell 5.1+ native script (100% ASCII, no BOM, safe for both `irm | iex` and local execution):
     1. Auto-locates v2rayN folder (running process, common folders, or folder picker);
@@ -258,7 +258,7 @@ function Stop-V2rayNGracefully {
 
 Write-Host ""
 Write-Host "===========================================================" -ForegroundColor Magenta
-Write-Host "  v2rayN Auto-v5.1 Policy v1.1 Setup (ArunQuan/v2ray-rules-auto)" -ForegroundColor Magenta
+Write-Host "  v2rayN Auto-v5.2 Policy v1.2 Setup (ArunQuan/v2ray-rules-auto)" -ForegroundColor Magenta
 Write-Host "===========================================================" -ForegroundColor Magenta
 
 $targetDir = Find-V2rayNDir -Hint $V2rayNDir
@@ -272,7 +272,7 @@ if (-not (Test-Path $configPath)) {
 
 $geoDir = Resolve-GeoTargetDir -RootDir $targetDir
 
-Write-Info "Target Policy v1.1 Auto-v5.1 settings:"
+Write-Info "Target Policy v1.2 Auto-v5.2 settings:"
 Write-Host "  - ConstItem.GeoSourceUrl                : $GeoSourceUrl"
 Write-Host "  - ConstItem.SrsSourceUrl                : $SrsSourceUrl"
 Write-Host "  - ConstItem.RouteRulesTemplateSourceUrl : $TemplateSourceUrl"
@@ -462,6 +462,6 @@ Write-Host ""
 Write-Host "================ Done! Final Steps in v2rayN ================" -ForegroundColor Green
 Write-Host "1. Re-open v2rayN (prefer server IP for proxy nodes, keeping TLS SNI intact);"
 Write-Host "2. Help -> Check for updates -> Update GeoFiles (pulls geosite-cn-strict.srs & geosite-overseas-strict.srs);"
-Write-Host "3. Settings -> Routing Setting -> Import rulesets (top-left) -> Enable 'Auto-v5.1' & Confirm!"
-Write-Host "   (Policy v1.1 requires updated geosite.dat/.srs BEFORE enabling Auto-v5.1 routing.)"
+Write-Host "3. Settings -> Routing Setting -> Import rulesets (top-left) -> Enable 'Auto-v5.2' & Confirm!"
+Write-Host "   (Policy v1.2 requires updated geosite.dat/.srs BEFORE enabling Auto-v5.2 routing.)"
 Write-Host "=============================================================" -ForegroundColor Green

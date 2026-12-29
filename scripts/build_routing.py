@@ -171,6 +171,42 @@ def _norm_rule_target(item: str) -> str:
     return s.split(":", 1)[1].strip(".") if ":" in s else s.strip(".")
 
 
+def validate_custom_proxy_syntax(custom_proxy: list[str]) -> list[str]:
+    """Strictly restrict custom-proxy.txt to verifiable full:<fqdn> or domain:<fqdn> (no keyword/regexp/geosite)."""
+    normalized: list[str] = []
+    bad: list[str] = []
+    for raw in custom_proxy:
+        s = raw.strip()
+        if ":" in s:
+            prefix, rest = s.split(":", 1)
+            prefix = prefix.strip().lower()
+            if prefix not in ("full", "domain"):
+                bad.append(f"  {s!r}: only 'full:<fqdn>' and 'domain:<fqdn>' allowed (keyword/regexp/geosite forbidden)")
+                continue
+        else:
+            prefix, rest = "domain", s
+        if "*" in rest or "/" in rest or " " in rest:
+            bad.append(f"  {s!r}: wildcards/CIDRs/spaces forbidden")
+            continue
+        try:
+            host = rest.strip().rstrip(".").lower()
+            if not host.isascii():
+                host = host.encode("idna").decode("ascii")
+        except Exception:
+            bad.append(f"  {s!r}: invalid domain encoding")
+            continue
+        if not host or "." not in host or IPV4_LITERAL_RE.match(host) or not DOMAIN_TOKEN_RE.match(host):
+            bad.append(f"  {s!r}: must be a valid multi-label FQDN (no bare TLD or IP literal)")
+            continue
+        normalized.append(f"{prefix}:{host}")
+    if bad:
+        raise RuntimeError(
+            "INVALID_CUSTOM_PROXY_SYNTAX: custom-proxy.txt only permits verifiable full:<fqdn> or domain:<fqdn> "
+            "so DNS isolation cannot be bypassed by keyword/regexp/geosite rules:\n" + "\n".join(bad)
+        )
+    return normalized
+
+
 def validate_custom_conflicts(
     custom_direct: list[str],
     custom_proxy: list[str],
@@ -197,9 +233,11 @@ def validate_custom_conflicts(
             + "\n".join(conflicts)
         )
 
-    # Early fail-fast DNS leak check: custom-proxy.txt subdomains under broad domestic parents
-    # cannot be DNS-isolated under v2rayN SimpleDNS without splitting the parent in policy.json.
-    dom_parents = {d.lower().strip(".") for d in policy.get("domestic_independent_cn_suffixes", [])}
+    # Early fail-fast DNS leak check against domestic suffixes & split domestic suffixes
+    dom_parents = {
+        d.lower().strip(".")
+        for d in (*policy.get("domestic_independent_cn_suffixes", []), *policy.get("domestic_split_cn_suffixes", []))
+    }
     dns_leaks: list[str] = []
     for raw_item in custom_proxy:
         dom = _norm_rule_target(raw_item)
@@ -684,7 +722,7 @@ def build_whitelist(
 
 
 def build_template(policy: dict) -> dict:
-    """Single unified Policy v1.1 v2rayN smart routing preset (Auto-v5.1)."""
+    """Single unified Policy v1.2 v2rayN smart routing preset (Auto-v5.2)."""
     return {
         "policyVersion": policy["policy_version"],
         "routingItems": [
@@ -695,7 +733,7 @@ def build_template(policy: dict) -> dict:
                 "url": f"{RAW_BASE}/whitelist.json",
             }
         ],
-        "version": "Auto-v5.1",
+        "version": "Auto-v5.2",
     }
 
 
@@ -710,7 +748,7 @@ def main() -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     policy = load_policy()
     custom_direct = load_custom(ROOT / "custom-direct.txt")
-    custom_proxy = load_custom(ROOT / "custom-proxy.txt")
+    custom_proxy = validate_custom_proxy_syntax(load_custom(ROOT / "custom-proxy.txt"))
     custom_block = load_custom(ROOT / "custom-block.txt")
     validate_custom_conflicts(custom_direct, custom_proxy, custom_block, policy)
 
@@ -727,7 +765,7 @@ def main() -> None:
         ),
     )
     write_json(OUT_DIR / "template.json", build_template(policy))
-    print(f"Generated unified Auto-v5.1 (Policy v{policy['policy_version']}) v2rayN preset successfully.")
+    print(f"Generated unified Auto-v5.2 (Policy v{policy['policy_version']}) v2rayN preset successfully.")
 
 
 if __name__ == "__main__":

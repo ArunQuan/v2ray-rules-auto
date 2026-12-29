@@ -22,10 +22,14 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 POLICY_PATH = ROOT / "scripts" / "policy.json"
+
+VALID_FQDN_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$")
+IPV4_LITERAL_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
 
 OVERSEAS_BRAND_GEOSITES_FULL = (
     "apple",
@@ -203,28 +207,45 @@ def _collapse_suffixes(domains: set[str]) -> list[str]:
 
 
 def _load_custom_proxy_domains() -> tuple[set[str], set[str]]:
-    """Read custom-proxy.txt so custom proxy entries are enforced in strict geosite DNS isolation."""
+    """Strictly parse custom-proxy.txt: ONLY verifiable full:<fqdn> or domain:<fqdn> allowed (no keyword/regexp/geosite)."""
     path = ROOT / "custom-proxy.txt"
     exact: set[str] = set()
     suffix: set[str] = set()
     if not path.is_file():
         return exact, suffix
-    for raw in path.read_text(encoding="utf-8").splitlines():
+    bad: list[str] = []
+    for idx, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         s = raw.split("#", 1)[0].strip()
         if not s:
             continue
-        if s.startswith("full:"):
-            d = _norm_host(s[5:])
-            if d and "." in d:
-                exact.add(d)
-        elif s.startswith("domain:"):
-            d = _norm_host(s[7:])
-            if d and "." in d:
-                suffix.add(d)
-        elif ":" not in s:
-            d = _norm_host(s)
-            if d and "." in d:
-                suffix.add(d)
+        if ":" in s:
+            prefix, rest = s.split(":", 1)
+            prefix = prefix.strip().lower()
+            if prefix not in ("full", "domain"):
+                bad.append(f"  line {idx}: {s!r} (only 'full:<fqdn>' and 'domain:<fqdn>' are allowed; keyword/regexp/geosite forbidden)")
+                continue
+        else:
+            prefix, rest = "domain", s
+        if "*" in rest or "/" in rest or " " in rest:
+            bad.append(f"  line {idx}: {s!r} (wildcards/CIDRs/spaces forbidden in custom-proxy.txt)")
+            continue
+        try:
+            d = _norm_host(rest)
+        except Exception:
+            bad.append(f"  line {idx}: {s!r} (invalid domain encoding)")
+            continue
+        if not d or "." not in d or IPV4_LITERAL_RE.match(d) or not VALID_FQDN_RE.match(d):
+            bad.append(f"  line {idx}: {s!r} (must be a valid multi-label FQDN, not bare TLD or IP)")
+            continue
+        if prefix == "full":
+            exact.add(d)
+        else:
+            suffix.add(d)
+    if bad:
+        raise RuntimeError(
+            "INVALID_CUSTOM_PROXY_SYNTAX: custom-proxy.txt only permits verifiable full:<fqdn> or domain:<fqdn> "
+            "so DNS isolation cannot be bypassed by keyword/regexp/geosite rules:\n" + "\n".join(bad)
+        )
     return exact, suffix
 
 
@@ -237,7 +258,6 @@ def build_strict_categories(
     dom_indep_suffix = {_norm_host(x) for x in policy["domestic_independent_cn_suffixes"]}
     dom_split_suffix = {_norm_host(x) for x in policy.get("domestic_split_cn_suffixes", [])}
     dom_split_exact = {_norm_host(x) for x in policy.get("domestic_split_cn_exact", [])}
-    expat_keep_cn = {_norm_host(x) for x in policy.get("category_cn_expat_domestic_keep_suffixes", [])}
     cn_noise_strip = {_norm_host(x) for x in policy.get("cn_noise_strip_exact", [])}
     custom_proxy_exact, custom_proxy_suffix = _load_custom_proxy_domains()
 
@@ -295,8 +315,6 @@ def build_strict_categories(
             if d in steam_cn_dl:
                 continue
             if _covered(d, set(), dom_indep_suffix):
-                continue
-            if tag == "category-cn-expat" and _covered(d, set(), expat_keep_cn):
                 continue
             if dtype == TYPE_DOMAIN:
                 ov_suffix.add(d)
@@ -403,6 +421,16 @@ def build_strict_categories(
     for d in protected_exact | protected_suffix:
         if _covered(d, set(safe_cn_exact), cn_suffix_set):
             raise AssertionError(f"CRITICAL: Protected overseas domain {d} overlapped CN-STRICT!")
+    # Also verify ZERO geolocation-!cn or category-cn-expat entries (except verified independent CN ops/Steam CN DL) leak into CN-STRICT
+    for tag in ("geolocation-!cn", "category-cn-expat"):
+        for dtype, dval, _ in gs.get(tag, []):
+            if dtype not in (TYPE_DOMAIN, TYPE_FULL):
+                continue
+            d = _norm_host(dval)
+            if not d or "." not in d or d in steam_cn_dl or _covered(d, set(), dom_indep_suffix):
+                continue
+            if _covered(d, set(safe_cn_exact), cn_suffix_set):
+                raise AssertionError(f"CRITICAL: Upstream {tag} overseas domain {d} leaked into CN-STRICT!")
     for d in cn_suffix_set:
         if "." not in d:
             raise AssertionError(f"CRITICAL: Bare TLD {d} leaked into CN-STRICT!")

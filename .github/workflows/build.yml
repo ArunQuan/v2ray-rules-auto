@@ -70,14 +70,14 @@ jobs:
           echo "UPSTREAM_TAG=$UPSTREAM_TAG" >> "$GITHUB_ENV"
           echo "Upstream tag: $UPSTREAM_TAG"
 
-      - name: Download, verify upstream dat & build Policy v1.0 strict geosite categories
+      - name: Download, verify upstream dat & build Policy v1.2 strict geosite categories
         run: |
           mkdir -p ./publish ./tmp
           BASE="https://github.com/Loyalsoldier/v2ray-rules-dat/releases/download/${UPSTREAM_TAG}"
-          curl --fail --retry 3 -sSL "${BASE}/geoip.dat" -o ./publish/geoip.dat
-          curl --fail --retry 3 -sSL "${BASE}/geoip.dat.sha256sum" -o ./publish/geoip.dat.sha256sum
-          curl --fail --retry 3 -sSL "${BASE}/geosite.dat" -o ./publish/geosite.dat
-          curl --fail --retry 3 -sSL "${BASE}/geosite.dat.sha256sum" -o ./publish/geosite.dat.sha256sum
+          curl --fail --retry 5 --retry-delay 5 --retry-all-errors -sSL "${BASE}/geoip.dat" -o ./publish/geoip.dat
+          curl --fail --retry 5 --retry-delay 5 --retry-all-errors -sSL "${BASE}/geoip.dat.sha256sum" -o ./publish/geoip.dat.sha256sum
+          curl --fail --retry 5 --retry-delay 5 --retry-all-errors -sSL "${BASE}/geosite.dat" -o ./publish/geosite.dat
+          curl --fail --retry 5 --retry-delay 5 --retry-all-errors -sSL "${BASE}/geosite.dat.sha256sum" -o ./publish/geosite.dat.sha256sum
           (cd ./publish && sha256sum -c geoip.dat.sha256sum && sha256sum -c geosite.dat.sha256sum)
           UPSTREAM_GEOSITE_SHA=$(awk '{print $1}' ./publish/geosite.dat.sha256sum)
           echo "UPSTREAM_GEOSITE_SHA=$UPSTREAM_GEOSITE_SHA" >> "$GITHUB_ENV"
@@ -97,6 +97,8 @@ jobs:
           set +e
           gh release download --pattern 'manifest.json' --dir ./prev --clobber
           set -e
+          NEW_POLICY_SHA=$(python3 -c "import hashlib, pathlib; print(hashlib.sha256(pathlib.Path('scripts/policy.json').read_text(encoding='utf-8').replace('\r\n','\n').encode('utf-8')).hexdigest())")
+          echo "NEW_POLICY_SHA=$NEW_POLICY_SHA" >> "$GITHUB_ENV"
           if [ "${{ inputs.force_publish }}" = "true" ] || [ "${{ github.event_name }}" = "push" ]; then
             echo "Force/push build: running full verification & publish chain."
             echo "SKIP_PUBLISH=false" >> "$GITHUB_ENV"
@@ -113,12 +115,13 @@ jobs:
           NEW_GEOSITE=$(awk '{print $1}' ./publish/geosite.dat.sha256sum)
           OLD_GEOIP=$(python3 -c "import json; print(json.load(open('./prev/manifest.json')).get('geoip_sha256', ''))")
           OLD_GEOSITE=$(python3 -c "import json; print(json.load(open('./prev/manifest.json')).get('geosite_sha256', ''))")
-          if [ "$NEW_GEOIP" = "$OLD_GEOIP" ] && [ "$NEW_GEOSITE" = "$OLD_GEOSITE" ]; then
-            echo "geoip & strict geosite unchanged; skipping Release/SRS rebuild."
+          OLD_POLICY=$(python3 -c "import json; print(json.load(open('./prev/manifest.json')).get('policy_sha256', ''))")
+          if [ "$NEW_GEOIP" = "$OLD_GEOIP" ] && [ "$NEW_GEOSITE" = "$OLD_GEOSITE" ] && [ "$NEW_POLICY_SHA" = "$OLD_POLICY" ] && [ "${ROUTING_CHANGED}" != "true" ]; then
+            echo "geoip, strict geosite, policy.json & routing unchanged; skipping Release/SRS rebuild."
             echo "SKIP_PUBLISH=true" >> "$GITHUB_ENV"
             echo "skip_publish=true" >> "$GITHUB_OUTPUT"
           else
-            echo "geoip or strict geosite changed; proceeding with build."
+            echo "geoip, strict geosite, policy.json or routing changed; proceeding with full build & publish."
             echo "SKIP_PUBLISH=false" >> "$GITHUB_ENV"
             echo "skip_publish=false" >> "$GITHUB_OUTPUT"
           fi
@@ -166,14 +169,14 @@ jobs:
         run: |
           mkdir -p ./tools
           XRAY_URL="https://github.com/XTLS/Xray-core/releases/download/${XRAY_VERSION}/Xray-linux-64.zip"
-          curl --fail --retry 3 -sSL "$XRAY_URL" -o ./tools/xray.zip
+          curl --fail --retry 5 --retry-delay 5 --retry-all-errors -sSL "$XRAY_URL" -o ./tools/xray.zip
           unzip -qo ./tools/xray.zip xray -d ./tools
           chmod +x ./tools/xray
           ./tools/xray version | head -n 1
 
           SB_VER="${SINGBOX_VERSION#v}"
           SB_URL="https://github.com/SagerNet/sing-box/releases/download/${SINGBOX_VERSION}/sing-box-${SB_VER}-linux-amd64.tar.gz"
-          curl --fail --retry 3 -sSL "$SB_URL" -o ./tools/sing-box.tar.gz
+          curl --fail --retry 5 --retry-delay 5 --retry-all-errors -sSL "$SB_URL" -o ./tools/sing-box.tar.gz
           tar -xzf ./tools/sing-box.tar.gz -C ./tools --strip-components=1 --wildcards '*/sing-box'
           chmod +x ./tools/sing-box
           ./tools/sing-box version | head -n 1
@@ -201,7 +204,7 @@ jobs:
           srs = Path("./tmp/sing-box")
           metrics = json.loads(Path("./tmp/metrics.json").read_text(encoding="utf-8"))
           strict_stats = json.loads(Path("./tmp/strict-geosite-stats.json").read_text(encoding="utf-8"))
-          policy_sha = hashlib.sha256(Path("./scripts/policy.json").read_bytes()).hexdigest()
+          policy_sha = hashlib.sha256(Path("./scripts/policy.json").read_text(encoding="utf-8").replace("\r\n", "\n").encode("utf-8")).hexdigest()
           geoip_sha = (publish / "geoip.dat.sha256sum").read_text(encoding="utf-8").split()[0]
           geosite_sha = (publish / "geosite.dat.sha256sum").read_text(encoding="utf-8").split()[0]
           manifest = {
@@ -265,7 +268,7 @@ jobs:
             ./publish/geosite.dat.sha256sum \
             ./publish/manifest.json \
             --title "${RELEASE_NAME}" \
-            --notes "Policy v1.1 (Auto-v5.1): Loyalsoldier ${UPSTREAM_TAG} + single-source disjoint CN-STRICT (cn union geolocation-cn, split mixed clouds/brands) & OVERSEAS-STRICT (incl. category-cn-expat); verified with real Xray ${XRAY_VERSION} & sing-box ${SINGBOX_VERSION} dual-core stateful zero-leak DNS fault matrix."
+            --notes "Policy v1.2 (Auto-v5.2): Loyalsoldier ${UPSTREAM_TAG} + single-source disjoint CN-STRICT & OVERSEAS-STRICT (full cross-border mixed splits incl. tencentcloudapi/ccb/qq/weibo/miui/volces/clouds/brands, strict custom-proxy syntax & DNS gate); verified with real Xray ${XRAY_VERSION} & sing-box ${SINGBOX_VERSION} dual-core stateful + real-cache-expiry zero-leak DNS fault matrix."
 
       - name: Prune old releases (keep latest 10)
         if: env.SKIP_PUBLISH != 'true'
