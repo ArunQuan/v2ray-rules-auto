@@ -2,10 +2,10 @@
   "source": "https://raw.githubusercontent.com/TG-Twilight/AWAvenue-Ads-Rule/main/Filters/AWAvenue-Ads-Rule-Surge-RULE-SET-Only.Ads.list",
   "status": "ok",
   "first_failure_at": null,
-  "last_success_at": "2026-12-29T08:22:42Z",
+  "last_success_at": "2026-12-29T13:54:16Z",
   "consecutive_failures": 0,
   "fallback_age_hours": 0.0,
   "max_fallback_age_hours": 168.0,
-  "compiled_rule_count": 611,
-  "last_success_rule_count": 611
+  "compiled_rule_count": 607,
+  "last_success_rule_count": 607
 }

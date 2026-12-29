@@ -721,7 +721,7 @@ def build_whitelist(
 
 
 def build_template(policy: dict) -> dict:
-    """Single unified Policy v1.3 v2rayN smart routing preset (Auto-v5.3)."""
+    """Single unified Policy v1.4 v2rayN smart routing preset (Auto-v5.4)."""
     return {
         "policyVersion": policy["policy_version"],
         "routingItems": [
@@ -732,7 +732,7 @@ def build_template(policy: dict) -> dict:
                 "url": f"{RAW_BASE}/whitelist.json",
             }
         ],
-        "version": "Auto-v5.3",
+        "version": "Auto-v5.4",
     }
 
 
@@ -764,7 +764,7 @@ def main() -> None:
         ),
     )
     write_json(OUT_DIR / "template.json", build_template(policy))
-    print(f"Generated unified Auto-v5.3 (Policy v{policy['policy_version']}) v2rayN preset successfully.")
+    print(f"Generated unified Auto-v5.4 (Policy v{policy['policy_version']}) v2rayN preset successfully.")
 
 
 if __name__ == "__main__":

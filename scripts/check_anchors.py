@@ -373,11 +373,13 @@ def run_dual_core_dns_fault_matrix(
         for r in raw_rules
     ), "Every non-direct rule MUST carry ruleType=1 for zero-fallback DNS isolation!"
 
-    # Build DNS test targets from shared Policy v1.0 expectations (exclude raw IPs and pure-ad blocks)
+    # Build DNS test targets from shared Policy v1.4 expectations (respecting custom-direct/proxy/block overrides!)
+    custom_ov = _load_custom_override_map()
     domains: dict[str, str] = {}
     for c in exp_cases:
         h = c["host"]
-        if c["expected"] == "block":
+        eff_exp = _apply_custom_overrides(h, c["expected"], custom_ov)
+        if eff_exp == "block":
             continue
         try:
             ipaddress.ip_address(h)
@@ -386,7 +388,7 @@ def run_dual_core_dns_fault_matrix(
             pass
         if c["category"] == "lan_local_device":
             continue
-        domains[h] = c["expected"]
+        domains[h] = eff_exp
 
     mode_holder = {"mode": "normal", "ttl": 60}
     records: dict[str, list[str]] = collections.defaultdict(list)
@@ -914,7 +916,10 @@ def main() -> None:
         "adjust.com", "app.adjust.com", "live-api.hktvmall.com", "www.worldbank.org",
         "unknown-29271.cn", "unlisted-5629.org",
     ]
-    stress_hosts = list(dict.fromkeys(steam_proxy_hosts + forced_overseas_hosts))
+    stress_hosts = [
+        h for h in dict.fromkeys(steam_proxy_hosts + forced_overseas_hosts)
+        if _apply_custom_overrides(h, "proxy", custom_ov) == "proxy"
+    ]
     poison_map = {h: "110.242.68.66" for h in stress_hosts}
     stress_cases = []
     for h in stress_hosts:
@@ -949,7 +954,7 @@ def main() -> None:
     run_preset_anchors(args.xray, args.asset_dir, "whitelist.json", "AsIs", all_ad_entries, quiet=True)
     print(f"[PASS] Full pure-ad regression passed {len(all_ad_entries)}/{len(all_ad_entries)}")
 
-    print("[ALL PASS] Auto-v5.3 (Policy v1.3) routing, Steam suite, full cross-border mixed splits, expanded CN domestic subdomains, poisoned-CN-IP, dual-core stateful + real-cache-expiry 0-leak DNS fault matrix & 100% pure-ad regression passed.")
+    print("[ALL PASS] Auto-v5.4 (Policy v1.4) routing, Steam suite, full cross-border mixed splits, expanded CN domestic subdomains, custom-override safe anchors, poisoned-CN-IP, dual-core stateful + real-cache-expiry 0-leak DNS fault matrix & 100% pure-ad regression passed.")
 
 
 if __name__ == "__main__":

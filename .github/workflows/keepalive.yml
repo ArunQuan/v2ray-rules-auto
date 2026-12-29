@@ -2,12 +2,19 @@ name: Keepalive
 
 on:
   schedule:
-    - cron: "0 2 1 * *" # 每月 1 日防止 GitHub 60 天无提交暂停定时构建
+    - cron: "0 2 1 * *" # 每月 1 日主动确保定时构建保持启用状态
   workflow_dispatch:
 
+permissions:
+  actions: write
+
 jobs:
-  ping:
+  keepalive:
     runs-on: ubuntu-latest
     steps:
-      - name: Keep scheduled workflows active
-        run: echo "Keepalive OK at $(date -u)"
+      - name: Ensure Daily Build workflow stays enabled
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --method PUT "repos/${{ github.repository }}/actions/workflows/build.yml/enable"
+          echo "Verified build.yml enabled at $(date -u)"

@@ -286,9 +286,10 @@ def build_strict_categories(
         for d in policy[key]:
             ov_exact.add(_norm_host(d))
 
-    # Include custom-proxy.txt entries into OVERSEAS-STRICT
-    ov_exact |= custom_proxy_exact
-    ov_suffix |= custom_proxy_suffix
+    # Keep Windows-only custom-proxy.txt out of shared canonical OVERSEAS-STRICT so Shadowrocket does not
+    # unilaterally inherit Windows custom-proxy.txt without custom-direct.txt / custom-block.txt.
+    # (Windows Layer 1 emits custom-proxy rules directly in whitelist.json; below we still enforce the
+    # CUSTOM_PROXY_DNS_CONFLICT gate and ensure CN-STRICT never contains custom-proxy entries.)
 
     # Full overseas brand geosites (Apple, Microsoft, Google, GitHub, AI, geolocation-!cn, etc.)
     for tag in OVERSEAS_BRAND_GEOSITES_FULL:
@@ -399,7 +400,7 @@ def build_strict_categories(
     for d in cn_suffix:
         if d in steam_cn_dl or d in cn_noise_strip:
             continue
-        if _covered(d, protected_exact, protected_suffix):
+        if _covered(d, protected_exact | custom_proxy_exact, protected_suffix | custom_proxy_suffix):
             continue
         if d in protected_ancestors:
             withheld_parents.append(d)
@@ -413,7 +414,7 @@ def build_strict_categories(
         d for d in cn_exact
         if d not in steam_cn_dl
         and d not in cn_noise_strip
-        and not _covered(d, protected_exact, protected_suffix)
+        and not _covered(d, protected_exact | custom_proxy_exact, protected_suffix | custom_proxy_suffix)
         and not _covered(d, set(), cn_suffix_set)
     )
 

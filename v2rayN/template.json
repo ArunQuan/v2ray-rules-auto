@@ -1,5 +1,5 @@
 {
-  "policyVersion": "1.3",
+  "policyVersion": "1.4",
   "routingItems": [
     {
       "domainStrategy": "AsIs",
@@ -8,5 +8,5 @@
       "url": "https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/v2rayN/whitelist.json"
     }
   ],
-  "version": "Auto-v5.3"
+  "version": "Auto-v5.4"
 }

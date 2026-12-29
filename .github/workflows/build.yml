@@ -48,7 +48,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Generate Policy v1.3 routing preset
+      - name: Generate Policy v1.4 routing preset
         run: |
           python3 scripts/build_routing.py
           for f in v2rayN/*.json; do
@@ -70,7 +70,7 @@ jobs:
           echo "UPSTREAM_TAG=$UPSTREAM_TAG" >> "$GITHUB_ENV"
           echo "Upstream tag: $UPSTREAM_TAG"
 
-      - name: Download, verify upstream dat & build Policy v1.3 strict geosite categories
+      - name: Download, verify upstream dat & build Policy v1.4 strict geosite categories
         run: |
           mkdir -p ./publish ./tmp
           BASE="https://github.com/Loyalsoldier/v2ray-rules-dat/releases/download/${UPSTREAM_TAG}"
@@ -237,7 +237,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add .
-          git commit -m "chore: update Policy v1.0 sing-box srs from Loyalsoldier ${UPSTREAM_TAG}"
+          git commit -m "chore: update Policy v1.4 sing-box srs from Loyalsoldier ${UPSTREAM_TAG}"
           git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
           git push --force origin release
 
@@ -248,7 +248,7 @@ jobs:
           cp -r ./tmp/sing-box ./pages_work/sing-box
           cp ./tmp/manifest.json ./pages_work/manifest.json
           touch ./pages_work/.nojekyll
-          printf '<!doctype html><meta charset="utf-8"><title>v2ray-rules-auto</title><p>Policy v1.0 sing-box .srs rulesets are hosted here. See <a href="manifest.json">manifest.json</a>.</p>\n' > ./pages_work/index.html
+          printf '<!doctype html><meta charset="utf-8"><title>v2ray-rules-auto</title><p>Policy v1.4 sing-box .srs rulesets are hosted here. See <a href="manifest.json">manifest.json</a>.</p>\n' > ./pages_work/index.html
 
       - name: Upload GitHub Pages artifact
         if: env.SKIP_PUBLISH != 'true'
@@ -268,7 +268,7 @@ jobs:
             ./publish/geosite.dat.sha256sum \
             ./publish/manifest.json \
             --title "${RELEASE_NAME}" \
-            --notes "Policy v1.3 (Auto-v5.3): Loyalsoldier ${UPSTREAM_TAG} + single-source disjoint CN-STRICT & OVERSEAS-STRICT (expanded verified China domestic subdomains under split mixed parents, domestic pure-IP BootstrapDNS 223.5.5.5 for domain nodes, strict custom-proxy syntax & DNS gate); verified with real Xray ${XRAY_VERSION} & sing-box ${SINGBOX_VERSION} dual-core stateful + real-cache-expiry zero-leak DNS fault matrix."
+            --notes "Policy v1.4 (Auto-v5.4): Loyalsoldier ${UPSTREAM_TAG} + single-source disjoint CN-STRICT & OVERSEAS-STRICT (comprehensive China subdomains for qq/qqmusic/video/weread/31-province chinamobile/volces/aliyuncs/tripcdn + major Mainland hospitals & city banks, v2rayN .srs pre-staging + RoutingBasicItem dual compat, custom-override safe CI); verified with real Xray ${XRAY_VERSION} & sing-box ${SINGBOX_VERSION} dual-core stateful + real-cache-expiry zero-leak DNS fault matrix."
 
       - name: Prune old releases (keep latest 10)
         if: env.SKIP_PUBLISH != 'true'

@@ -136,9 +136,13 @@ def check_v2rayn_policy_and_dns_safety() -> None:
             )
 
         if ot == "direct" and domains:
+            is_user_custom_direct = remarks.startswith("1.自定义直连")
             for d in domains:
-                if d.lower() in forbidden_direct_entries:
-                    raise RuntimeError(f"{name}[{idx}] direct rule contains forbidden Policy v1.0 legacy entry: {d}")
+                dl = d.lower()
+                if is_user_custom_direct and dl not in ("geosite:cn", "geosite:tld-cn"):
+                    continue
+                if dl in forbidden_direct_entries:
+                    raise RuntimeError(f"{name}[{idx}] direct rule contains forbidden Policy v1.4 legacy entry: {d}")
 
         if _is_auto_adblock_rule(r):
             auto_ad_rules_found += 1
