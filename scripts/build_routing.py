@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate ultra-low-latency v2rayN routing presets (Auto-v4).
+"""Generate ultra-low-latency v2rayN routing preset (Auto-v4.6 Unified).
 
 Design goals:
   1. Ultra-low latency for web browsing & checkout/ordering:
@@ -90,39 +90,12 @@ CN_DNS_IPS = [
     "52.80.60.30",
 ]
 
-FOREIGN_DNS_DOMAINS = [
-    "domain:cloudflare-dns.com",
-    "domain:one.one.one.one",
-    "domain:dns.google",
-    "domain:adguard-dns.com",
-    "domain:opendns.com",
-    "domain:umbrella.com",
-    "domain:quad9.net",
-]
-
-FOREIGN_DNS_IPS = [
-    "1.1.1.1",
-    "1.0.0.1",
-    "2606:4700:4700::1111",
-    "2606:4700:4700::1001",
-    "8.8.8.8",
-    "8.8.4.4",
-    "2001:4860:4860::8888",
-    "2001:4860:4860::8844",
-    "9.9.9.9",
-    "149.112.112.112",
-    "2620:fe::fe",
-    "2620:fe::9",
-    "94.140.14.14",
-    "94.140.15.15",
-    "2a10:50c0::ad1:ff",
-    "2a10:50c0::ad2:ff",
-]
-
 # 100% pure ad-serving networks (NO analytics, NO tag managers, NO checkout/affiliate/captcha/CDN).
 STRICT_FOREIGN_AD_SUFFIXES = (
     "doubleclick.net",
     "doubleclick-cn.net",
+    "doubleclick.cn",
+    "googleadsserving.cn",
     "googlesyndication.com",
     "googleadservices.com",
     "adservice.google.com",
@@ -186,7 +159,7 @@ STRICT_CN_AD_FALLBACK_EXACT = (
     "mobads.baidu.com",
 )
 
-# Hard allowlist: NEVER block e-commerce, checkout, payment, captcha, auth, image CDNs, or site analytics.
+# Hard allowlist: NEVER block e-commerce, checkout, payment, captcha, auth, image CDNs, core app APIs, or site analytics.
 ADBLOCK_PROTECTED_EXACT = {
     "img2.360buyimg.com",
     "mapi.m.jd.com",
@@ -196,8 +169,6 @@ ADBLOCK_PROTECTED_EXACT = {
     "baichuan-sdk.taobao.com",
     "baichuan-sdk.alicdn.com",
     "gvideo.qpic.cn",
-    "adjust.cn",
-    "adjust.com",
     "business-api.tiktok.com",
     "ads-api.twitter.com",
     "api-adservices.apple.com",
@@ -208,7 +179,38 @@ ADBLOCK_PROTECTED_EXACT = {
     "www.google-analytics.com",
     "google-analytics.com",
     "app-measurement.com",
+    # Verified functional endpoints present in upstream AWAvenue Only.Ads that break core app features if blocked
+    "statics.woozooo.com",
+    "heads-fa.spotify.com",
+    "heads-ak.spotify.com.edgesuite.net",
+    "video.dispatch.tc.qq.com",
+    "vlive.qqvideo.tc.qq.com",
+    "api5-normal-quic-lf.ixigua.com",
+    "search.ixigua.com",
+    "search3-search.ixigua.com",
+    "search5-search-hl.ixigua.com",
+    "search5-search.ixigua.com",
+    "cdn.hpplay.com.cn",
+    "conf.hpplay.cn",
+    "gslb.hpplay.cn",
+    "hpplay.cdn.cibn.cc",
+    "image.hpplay.cn",
+    "sdkauth.hpplay.cn",
+    "sl.hpplay.cn",
+    "tvapp.hpplay.cn",
+    "vipauth.hpplay.cn",
+    "vipgslb.hpplay.cn",
+    "api.installer.xiaomi.com",
+    "service.vmos.cn",
+    "live-api.hktvmall.com",
+    "weather-community-drcn.weather.dbankcloud.cn",
+    "pay.sboot.cn",
 }
+
+ADBLOCK_PROTECTED_SUFFIXES = (
+    "adjust.cn",
+    "adjust.com",
+)
 
 ADBLOCK_PROTECTED_SUBSTRINGS = (
     "360buyimg",
@@ -293,6 +295,8 @@ TIKTOK_OVERSEAS_DOMAINS = [
     "domain:tiktokshop.com",
     "domain:tiktokglobalshopv.com",
     "domain:byteoversea.com",
+    "domain:byteoversea.net",
+    "domain:byteglb.com",
     "domain:byteintlapi.com",
     "domain:bytegecko-i18n.com",
     "domain:isnssdk.com",
@@ -303,8 +307,7 @@ TIKTOK_OVERSEAS_DOMAINS = [
     "domain:musical.ly",
 ]
 
-# Verified overseas high-value services not fully covered by geosite:geolocation-!cn or shadowed by geosite:cn
-# (includes Apple appstore/mapkit, CapCut, TikTok Music, Grok, OpenAI Arkose captcha, Zed, and international AI portals)
+# Verified overseas high-value & CN-blocked services shadowed by geosite:cn or missing from geolocation-!cn
 OVERSEAS_CORE_SUPPLEMENT_DOMAINS = [
     "domain:appstore.com",
     "domain:cdn-apple-mapkit.com",
@@ -325,6 +328,32 @@ OVERSEAS_CORE_SUPPLEMENT_DOMAINS = [
     "domain:minimax.io",
     "domain:qoder.com",
     "domain:lovart.ai",
+    # Blocked or pure-international services shadowed by geosite:cn
+    "domain:pikpak.me",
+    "domain:pikpakdrive.com",
+    "domain:sci-hub.ee",
+    "domain:picacgp.com",
+    "domain:binancezh.kim",
+    "domain:binancezh.link",
+    "domain:oklink.com",
+    "domain:hotcoin.com",
+    "domain:hoyoverse.com",
+    "domain:genshinimpact.com",
+    "domain:honkaistarrail.com",
+    "domain:honkaiimpact3.com",
+    "domain:zenlesszonezero.com",
+    "domain:yostar.net",
+    "domain:alibabacloud.com",
+    "domain:futunn.com",
+    "domain:moomoo.com",
+    "domain:tigerbrokers.com",
+    "domain:lbkrs.com",
+    "domain:gryphline.net",
+    "domain:skport.com",
+    "domain:easebar.com",
+    "domain:rumt-us.com",
+    "domain:tebex.io",
+    "domain:ae-rus.net",
 ]
 
 # Pre-CN overseas domains whose UDP/443 QUIC is rejected at routing layer (ruleType=1, zero DNS NXDOMAIN)
@@ -444,6 +473,8 @@ def is_protected_from_adblock(domain: str) -> bool:
     d = domain.lower().strip(".")
     if d in ADBLOCK_PROTECTED_EXACT:
         return True
+    if any(d == s or d.endswith("." + s) for s in ADBLOCK_PROTECTED_SUFFIXES):
+        return True
     if any(sub in d for sub in ADBLOCK_PROTECTED_SUBSTRINGS):
         return True
     return False
@@ -519,10 +550,19 @@ def compile_strict_adblock_domains(
     custom_proxy: list[str],
 ) -> list[str]:
     """Compile surgical domestic + foreign pure-ad domains with local cache fallback & shrinkage guards."""
-    override_domains: set[str] = set()
+    override_exact: set[str] = set()
+    override_suffix: set[str] = set()
     for item in (*custom_direct, *custom_proxy):
-        val = item.split(":", 1)[1] if ":" in item else item
-        override_domains.add(val.lower().strip("."))
+        s = item.strip()
+        if s.startswith("full:"):
+            override_exact.add(s[5:].lower().strip("."))
+        elif s.startswith("domain:"):
+            override_suffix.add(s[7:].lower().strip("."))
+        elif ":" not in s:
+            override_suffix.add(s.lower().strip("."))
+
+    def _is_user_overridden(d: str) -> bool:
+        return d in override_exact or is_covered_by_suffix(d, override_suffix)
 
     suffix_set: set[str] = set(STRICT_FOREIGN_AD_SUFFIXES)
     exact_set: set[str] = set(STRICT_CN_AD_FALLBACK_EXACT)
@@ -562,14 +602,14 @@ def compile_strict_adblock_domains(
 
     clean_suffix = {
         d for d in suffix_set
-        if d not in override_domains and not is_protected_from_adblock(d)
+        if not _is_user_overridden(d) and not is_protected_from_adblock(d)
     }
     collapsed_suffix = collapse_suffixes(clean_suffix)
     collapsed_suffix_set = set(collapsed_suffix)
 
     clean_exact = sorted(
         d for d in exact_set
-        if d not in override_domains
+        if not _is_user_overridden(d)
         and not is_protected_from_adblock(d)
         and not is_covered_by_suffix(d, collapsed_suffix_set)
     )
@@ -594,37 +634,55 @@ def compile_strict_adblock_domains(
             )
 
     if used_fallback:
+        first_fail = prev_health.get("first_failure_at") or now_utc
         last_ok = prev_health.get("last_success_at") or now_utc
         try:
-            last_dt = datetime.strptime(last_ok, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-            age_hours = round(max(0.0, (now_dt - last_dt).total_seconds() / 3600.0), 2)
+            fail_dt = datetime.strptime(first_fail, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+            age_hours = round(max(0.0, (now_dt - fail_dt).total_seconds() / 3600.0), 2)
         except Exception:
             age_hours = 0.0
         consec_fails = int(prev_health.get("consecutive_failures", 0)) + 1
         last_ok_count = int(prev_health.get("last_success_rule_count", len(compiled)))
+        health_record = {
+            "source": AWAVENUE_ONLY_ADS_URL,
+            "status": "fallback",
+            "first_failure_at": first_fail,
+            "last_success_at": last_ok,
+            "consecutive_failures": consec_fails,
+            "fallback_age_hours": age_hours,
+            "max_fallback_age_hours": MAX_ADBLOCK_FALLBACK_AGE_HOURS,
+            "compiled_rule_count": len(compiled),
+            "last_success_rule_count": last_ok_count,
+        }
+        UPSTREAM_ADS_HEALTH.write_text(json.dumps(health_record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     else:
-        last_ok = now_utc
         age_hours = 0.0
-        consec_fails = 0
-        last_ok_count = len(compiled)
-
-    health_record = {
-        "source": AWAVENUE_ONLY_ADS_URL,
-        "status": "fallback" if used_fallback else "ok",
-        "checked_at_utc": now_utc,
-        "last_success_at": last_ok,
-        "consecutive_failures": consec_fails,
-        "fallback_age_hours": age_hours,
-        "max_fallback_age_hours": MAX_ADBLOCK_FALLBACK_AGE_HOURS,
-        "compiled_rule_count": len(compiled),
-        "last_success_rule_count": last_ok_count,
-    }
-    UPSTREAM_ADS_HEALTH.write_text(json.dumps(health_record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        # Avoid meaningless daily timestamp-only commits when upstream is healthy and rule count is unchanged.
+        is_already_clean = (
+            prev_health.get("status") == "ok"
+            and prev_health.get("first_failure_at") is None
+            and "checked_at_utc" not in prev_health
+            and int(prev_health.get("compiled_rule_count", -1)) == len(compiled)
+            and prev_health.get("source") == AWAVENUE_ONLY_ADS_URL
+        )
+        if not is_already_clean:
+            health_record = {
+                "source": AWAVENUE_ONLY_ADS_URL,
+                "status": "ok",
+                "first_failure_at": None,
+                "last_success_at": now_utc,
+                "consecutive_failures": 0,
+                "fallback_age_hours": 0.0,
+                "max_fallback_age_hours": MAX_ADBLOCK_FALLBACK_AGE_HOURS,
+                "compiled_rule_count": len(compiled),
+                "last_success_rule_count": len(compiled),
+            }
+            UPSTREAM_ADS_HEALTH.write_text(json.dumps(health_record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     if age_hours > MAX_ADBLOCK_FALLBACK_AGE_HOURS:
         raise RuntimeError(
             f"AWAvenue adblock cache fallback exceeded {MAX_ADBLOCK_FALLBACK_AGE_HOURS:.0f}h "
-            f"(fallback_age_hours={age_hours}, last_success_at={last_ok}); aborting publish!"
+            f"(fallback_age_hours={age_hours}, first_failure_at={prev_health.get('first_failure_at')}); aborting publish!"
         )
 
     print(
@@ -825,7 +883,8 @@ def build_whitelist(
         {
             "outboundTag": "block",
             "enabled": True,
-            "remarks": "阻断未知海外流量QUIC(UDP443)强制稳定TCP（不带domain，兼容v2rayN TUN）",
+            "remarks": "阻断未知海外IP的QUIC(UDP443)强制稳定TCP（带全量IP段，确保IPIfNonMatch先命中geoip:private与geoip:cn直连后再拦截）",
+            "ip": ["0.0.0.0/0", "::/0"],
             "port": "443",
             "network": "udp",
         },
@@ -836,7 +895,7 @@ def build_whitelist(
 
 
 def build_template() -> dict:
-    """Single unified v2rayN smart routing preset (Auto-v4.5)."""
+    """Single unified v2rayN smart routing preset (Auto-v4.6)."""
     return {
         "routingItems": [
             {
@@ -846,7 +905,7 @@ def build_template() -> dict:
                 "url": f"{RAW_BASE}/whitelist.json",
             }
         ],
-        "version": "Auto-v4.5",
+        "version": "Auto-v4.6",
     }
 
 
@@ -874,7 +933,7 @@ def main() -> None:
         ),
     )
     write_json(OUT_DIR / "template.json", build_template())
-    print("Generated unified Auto-v4.5 v2rayN routing preset (whitelist.json + template.json) successfully.")
+    print("Generated unified Auto-v4.6 v2rayN routing preset (whitelist.json + template.json) successfully.")
 
 
 if __name__ == "__main__":

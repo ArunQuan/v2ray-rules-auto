@@ -16,9 +16,12 @@ HARD_MINIMUMS = {
     "geoip-cn.srs": 10_000,
     "geosite-cn.srs": 100_000,
     "geosite-geolocation-!cn.srs": 100_000,
-    "geosite-category-ads-all.srs": 50_000,
     "geosite-google.srs": 1_000,
+    "geosite-apple.srs": 5_000,
     "geosite-apple-cn.srs": 500,
+    "geosite-category-ai-!cn.srs": 500,
+    "geosite-microsoft@cn.srs": 500,
+    "geosite-steam@cn.srs": 200,
 }
 
 
@@ -37,9 +40,12 @@ def collect_metrics(publish_dir: Path, srs_dir: Path) -> dict[str, int]:
     for name in (
         "geosite-cn.srs",
         "geosite-geolocation-!cn.srs",
-        "geosite-category-ads-all.srs",
         "geosite-google.srs",
+        "geosite-apple.srs",
         "geosite-apple-cn.srs",
+        "geosite-category-ai-!cn.srs",
+        "geosite-microsoft@cn.srs",
+        "geosite-steam@cn.srs",
     ):
         p = geosite_dir / name
         metrics[name] = p.stat().st_size if p.is_file() else 0

@@ -353,6 +353,7 @@ def run_preset_anchors(
 
     dns_hosts = {
         "cn-ip-fallback-probe.unlisted-test-99173.com": "110.242.68.66",
+        "lan-ip-fallback-probe.unlisted-test-99173.com": "192.168.1.1",
         "us-ip-fallback-probe.unlisted-test-99173.com": "93.184.216.34",
     }
     if extra_dns_hosts:
@@ -641,11 +642,14 @@ def main() -> None:
         ("8.8.8.8", "proxy", "tcp", 80),
         ("cn-ip-fallback-probe.unlisted-test-99173.com", "direct", "tcp", 443),
         ("us-ip-fallback-probe.unlisted-test-99173.com", "proxy", "tcp", 443),
-        # Selective QUIC (UDP/443) & non-443 UDP
+        # Selective QUIC (UDP/443) & non-443 UDP:
+        # Unlisted CN/private domains MUST resolve to direct even on UDP/443 (fixes IPIfNonMatch preemption),
+        # while unlisted overseas domains STILL block UDP/443 and proxy UDP/5000.
         ("p3-sign.douyinpic.com", "direct", "udp", 443),
         ("www.baidu.com", "direct", "udp", 443),
         ("googleapis.cn", "direct", "udp", 443),
-        ("cn-ip-fallback-probe.unlisted-test-99173.com", "block", "udp", 443),
+        ("cn-ip-fallback-probe.unlisted-test-99173.com", "direct", "udp", 443),
+        ("lan-ip-fallback-probe.unlisted-test-99173.com", "direct", "udp", 443),
         ("us-ip-fallback-probe.unlisted-test-99173.com", "block", "udp", 443),
         ("us-ip-fallback-probe.unlisted-test-99173.com", "proxy", "udp", 5000),
     ])
@@ -655,10 +659,12 @@ def main() -> None:
 
     # 2. Poisoned-CN-IP multi-protocol stress test (all 12 newly pinned overseas domains + core overseas services)
     stress_hosts = [
-        # 12 newly pinned overseas services
+        # 12 newly pinned overseas services + blocked/intl services
         "appstore.com", "cdn-apple-mapkit.com", "capcut.com", "capcutapi.com",
         "capcutapi.us", "capcutcdn-us.com", "capcutstatic.com", "tiktokmusic.app",
         "openai-api.arkoselabs.com", "grokcli.io", "grokusercontent.com", "zed.dev",
+        "pikpak.me", "sci-hub.ee", "hoyoverse.com", "genshinimpact.com",
+        "alibabacloud.com", "byteglb.com", "byteoversea.net", "gryphline.net",
         # International AI & core overseas services (Apple, TikTok, AI, GitHub, Payment, Steam CM)
         "kimi.ai", "moonshot.ai", "qwen.ai", "qwenlm.ai", "minimax.io", "qoder.com", "lovart.ai",
         "www.google.com", "www.google.cn", "chatgpt.com", "claude.ai", "api.anthropic.com",
@@ -703,7 +709,7 @@ def main() -> None:
     run_preset_anchors(args.xray, args.asset_dir, "whitelist.json", "IPIfNonMatch", all_ad_entries, quiet=True)
     print(f"[PASS] Full pure-ad regression passed {len(all_ad_entries)}/{len(all_ad_entries)}")
 
-    print("[ALL PASS] Auto-v4.5 deep real-Xray routing, poisoned-IP UDP/5000, DNS normal+fault audit & 100% pure-ad regression passed.")
+    print("[ALL PASS] Auto-v4.6 deep real-Xray routing, IPIfNonMatch CN/LAN UDP/443 direct, poisoned-IP UDP/5000, DNS normal+fault audit & 100% pure-ad regression passed.")
 
 
 if __name__ == "__main__":

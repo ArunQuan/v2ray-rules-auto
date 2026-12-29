@@ -29,6 +29,8 @@ concurrency:
 env:
   GEODAT2SRS_REF: 368e4b324bb4b8c90da93d1b8429bd0af337dfda
   SHRINK_THRESHOLD: "20"
+  XRAY_VERSION: "v26.12.22"
+  SINGBOX_VERSION: "v1.14.12"
 
 jobs:
   build:
@@ -155,22 +157,28 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p ./tools
-          XRAY_URL=$(gh api repos/XTLS/Xray-core/releases/latest --jq '.assets[] | select(.name=="Xray-linux-64.zip") | .browser_download_url')
+          XRAY_URL="https://github.com/XTLS/Xray-core/releases/download/${XRAY_VERSION}/Xray-linux-64.zip"
           curl --fail --retry 3 -sSL "$XRAY_URL" -o ./tools/xray.zip
           unzip -qo ./tools/xray.zip xray -d ./tools
           chmod +x ./tools/xray
           ./tools/xray version | head -n 1
-          if [ "${SKIP_PUBLISH}" != "true" ]; then
-            SB_URL=$(gh api repos/SagerNet/sing-box/releases/latest --jq '.assets[] | select(.name | test("linux-amd64\\.tar\\.gz$")) | .browser_download_url' | head -n 1)
-            curl --fail --retry 3 -sSL "$SB_URL" -o ./tools/sing-box.tar.gz
-            tar -xzf ./tools/sing-box.tar.gz -C ./tools --strip-components=1 --wildcards '*/sing-box'
-            chmod +x ./tools/sing-box
-            ./tools/sing-box version | head -n 1
-            python3 scripts/verify_cores.py --xray ./tools/xray --singbox ./tools/sing-box --asset-dir ./publish --srs-dir ./tmp/sing-box
-          else
-            echo "Geo files unchanged but routing JSON changed: running mandatory static + Xray + full ad regression guard."
-            python3 scripts/verify_cores.py --xray ./tools/xray --asset-dir ./publish --skip-singbox
+
+          SB_VER="${SINGBOX_VERSION#v}"
+          SB_URL="https://github.com/SagerNet/sing-box/releases/download/${SINGBOX_VERSION}/sing-box-${SB_VER}-linux-amd64.tar.gz"
+          curl --fail --retry 3 -sSL "$SB_URL" -o ./tools/sing-box.tar.gz
+          tar -xzf ./tools/sing-box.tar.gz -C ./tools --strip-components=1 --wildcards '*/sing-box'
+          chmod +x ./tools/sing-box
+          ./tools/sing-box version | head -n 1
+
+          SRS_CHECK_DIR="./tmp/sing-box"
+          if [ "${SKIP_PUBLISH}" = "true" ]; then
+            echo "Geo files unchanged but routing JSON changed: fetching published .srs from release branch for full sing-box 8-matrix validation."
+            mkdir -p ./tmp/prev-srs
+            git fetch --depth 1 origin release
+            git archive origin/release sing-box | tar -x -C ./tmp/prev-srs
+            SRS_CHECK_DIR="./tmp/prev-srs/sing-box"
           fi
+          python3 scripts/verify_cores.py --xray ./tools/xray --singbox ./tools/sing-box --asset-dir ./publish --srs-dir "${SRS_CHECK_DIR}"
           python3 scripts/check_anchors.py --xray ./tools/xray --asset-dir ./publish
 
       - name: Write manifest.json

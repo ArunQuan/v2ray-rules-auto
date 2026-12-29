@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Validate unified Auto-v4.5 v2rayN routing preset and .dat/.srs artifacts with real Xray and sing-box binaries.
+"""Validate unified Auto-v4.6 v2rayN routing preset and .dat/.srs artifacts with real Xray and sing-box binaries.
 
 Covers:
-  - Single-preset template.json verification (Auto-v4.5, 1 unified routingItem)
+  - Single-preset template.json verification (Auto-v4.6, 1 unified routingItem)
   - AWAvenue adblock cache health & 168h UTC age guard (upstream/adblock-health.json)
   - Explicit auto-adblock vs custom-block separation (custom-block.txt 0/1/500 safe)
+  - Verify trailing fallback UDP/443 block rule carries ip=["0.0.0.0/0", "::/0"] after geoip:cn
+    so Xray IPIfNonMatch never preempts geoip:private / geoip:cn direct UDP/443
   - 1:1 reproduction of v2rayN 7.25.6 SingboxDnsService + SingboxRoutingService across ALL 8 combinations:
       (RealIP / FakeIP) x (IPv6-ON / BlockAAAA) x (Serial DNS / Parallel DNS)
     with explicit 0-NXDOMAIN assertion on every single generated config
@@ -117,6 +119,11 @@ def check_v2rayn_tun_dns_safety() -> None:
                 f"{name}[{idx}] contains explicit 0-65535 catch-all rule that breaks IPIfNonMatch geoip:cn fallback!"
             )
 
+        if r.get("outboundTag") == "block" and r.get("port") == "443" and r.get("network") == "udp" and not r.get("domain") and not r.get("ip"):
+            raise RuntimeError(
+                f"{name}[{idx}] trailing UDP/443 block rule lacks ip field and would preempt geoip:private/geoip:cn in IPIfNonMatch!"
+            )
+
         domains = r.get("domain") or []
 
         if r.get("outboundTag") == "direct" and domains and r.get("ruleType") != 1:
@@ -153,16 +160,34 @@ def check_v2rayn_tun_dns_safety() -> None:
                 "full:kepler.jd.com",
                 "full:hybrid.miniapp.taobao.com",
                 "full:adjust.com",
+                "full:adjust.cn",
+                "full:analytics.adjust.cn",
                 "full:business-api.tiktok.com",
                 "full:ads-api.twitter.com",
                 "full:api-adservices.apple.com",
+                "full:statics.woozooo.com",
+                "full:heads-fa.spotify.com",
+                "full:heads-ak.spotify.com.edgesuite.net",
+                "full:video.dispatch.tc.qq.com",
+                "full:vlive.qqvideo.tc.qq.com",
+                "full:search.ixigua.com",
+                "full:conf.hpplay.cn",
+                "full:gslb.hpplay.cn",
+                "full:vipauth.hpplay.cn",
+                "full:sdkauth.hpplay.cn",
+                "full:tvapp.hpplay.cn",
+                "full:api.installer.xiaomi.com",
+                "full:service.vmos.cn",
+                "full:live-api.hktvmall.com",
+                "full:weather-community-drcn.weather.dbankcloud.cn",
+                "full:pay.sboot.cn",
                 "full:static.cloudflareinsights.com",
                 "full:collector.github.com",
                 "domain:googletagmanager.com",
                 "domain:google-analytics.com",
             ):
                 if protected in domains:
-                    raise RuntimeError(f"{name}[{idx}] leaked protected e-commerce/business/analytics domain: {protected}")
+                    raise RuntimeError(f"{name}[{idx}] leaked protected functional/e-commerce/business domain: {protected}")
 
             earlier_direct_suffix: set[str] = set()
             earlier_direct_exact: set[str] = set()
