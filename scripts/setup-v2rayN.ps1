@@ -1,19 +1,22 @@
 <#
 .SYNOPSIS
-    One-click v2rayN ultra-low-latency setup for ArunQuan/v2ray-rules-auto (Auto-v4.3).
+    One-click v2rayN ultra-low-latency setup for ArunQuan/v2ray-rules-auto (Auto-v4.4 Unified).
 .DESCRIPTION
     Pure Windows PowerShell 5.1+ native script (100% ASCII, no BOM, safe for both `irm | iex` and local execution):
     1. Auto-locates v2rayN folder (running process, common folders, or folder picker);
     2. Backs up existing guiNConfig.json before editing (never touches your proxy nodes or subscriptions);
-    3. Writes Geo (.dat) / GitHub Pages sing-box (.srs) / Auto-v4.3 routing template URLs into ConstItem & weekly (168h) auto-update in GuiItem;
-    4. Configures ultra-low-latency DNS (dual bare-UDP domestic + encrypted-tunnel TCP-53 remote + geoip:cn fallback + ServeStale + ParallelQuery; IPv6 kept enabled by default unless -BlockIPv6 is passed) and keeps TUN stack on stable gvisor;
-    5. Atomically downloads and SHA-256 verifies BOTH geoip.dat and geosite.dat before replacing either file (with automatic rollback on copy failure).
+    3. Writes Geo (.dat) / GitHub Pages sing-box (.srs) / Auto-v4.4 unified single-rule template URL & weekly (168h) auto-update;
+    4. Configures anti-leak ultra-low-latency DNS:
+       - DirectDNS=223.5.5.5,119.29.29.29, RemoteDNS=tcp://1.1.1.1,tcp://8.8.8.8, DirectExpectedIPs=geoip:cn;
+       - ServeStale=true (0.2ms optimistic cache), ParallelQuery=false by default (eliminates Xray cross-group DNS leaks; pass -EnableParallelQuery to opt in), BlockAAAAQuery=false by default (keeps IPv6; pass -BlockIPv6 on IPv4-only networks), GlobalFakeIp=false;
+       - Keeps TUN stack on stable gvisor;
+    5. Atomically downloads and SHA-256 verifies BOTH geoip.dat and geosite.dat before replacing either file (with rollback on copy failure).
 .EXAMPLE
     irm https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/scripts/setup-v2rayN.ps1 | iex
 .EXAMPLE
     & ([scriptblock]::Create((irm https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/scripts/setup-v2rayN.ps1))) -DryRun
 .EXAMPLE
-    & ([scriptblock]::Create((irm https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/scripts/setup-v2rayN.ps1))) -UltraFastFakeIP
+    & ([scriptblock]::Create((irm https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/scripts/setup-v2rayN.ps1))) -SkipGeoDownload
 .EXAMPLE
     .\setup-v2rayN.ps1 -V2rayNDir "D:\v2rayN-windows-64" -BlockIPv6
 #>
@@ -23,6 +26,7 @@ param(
     [string]$Proxy = "",
     [switch]$SkipGeoDownload,
     [switch]$UltraFastFakeIP,
+    [switch]$EnableParallelQuery,
     [switch]$BlockIPv6,
     [switch]$DryRun
 )
@@ -51,7 +55,6 @@ function Find-V2rayNDir {
         throw "v2rayN.exe or guiConfigs\guiNConfig.json not found in: $resolved"
     }
 
-    # 1. Check currently running v2rayN process path first
     $running = Get-Process -Name "v2rayN" -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($running) {
         try {
@@ -60,7 +63,6 @@ function Find-V2rayNDir {
         } catch {}
     }
 
-    # 2. Scan common directories (shallow, fast; include drive roots for folders like D:\v2rayN-windows-64)
     $candidates = @(
         (Get-Location).Path,
         $PSScriptRoot,
@@ -86,7 +88,6 @@ function Find-V2rayNDir {
         }
     }
 
-    # 3. Fallback: Windows folder browser dialog
     Write-Info "v2rayN folder not found automatically. Please select your v2rayN folder..."
     Add-Type -AssemblyName System.Windows.Forms
     $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
@@ -161,14 +162,13 @@ function Resolve-GeoTargetDir {
 }
 
 Write-Host ""
-Write-Host "=====================================================" -ForegroundColor Magenta
-Write-Host "  v2rayN Auto-v4.3 Setup Tool (ArunQuan/v2ray-rules-auto)" -ForegroundColor Magenta
-Write-Host "=====================================================" -ForegroundColor Magenta
+Write-Host "=========================================================" -ForegroundColor Magenta
+Write-Host "  v2rayN Auto-v4.4 Unified Setup (ArunQuan/v2ray-rules-auto)" -ForegroundColor Magenta
+Write-Host "=========================================================" -ForegroundColor Magenta
 
 $targetDir = Find-V2rayNDir -Hint $V2rayNDir
 Write-Ok "Detected v2rayN directory: $targetDir"
 
-# Check if v2rayN from this target directory is currently running (v2rayN overwrites guiNConfig.json on exit!)
 $v2Procs = Get-Process -Name "v2rayN" -ErrorAction SilentlyContinue | Where-Object {
     try {
         $pDir = Split-Path -Parent $_.Path
@@ -193,18 +193,15 @@ if (-not (Test-Path $configPath)) {
     throw "Not found: $configPath. Launch and close v2rayN once first so it initializes guiNConfig.json."
 }
 
-# Read and patch guiNConfig.json
 $rawJson = [System.IO.File]::ReadAllText($configPath, [System.Text.Encoding]::UTF8)
 $cfg = $rawJson | ConvertFrom-Json
 
-# 1. Routing strategy (RoutingBasicItem)
-# IPIfNonMatch matches all known CN/overseas/ad domain rules with 0 pre-routing resolve wait
-# and only runs resolve + geoip:cn for truly unlisted domains (matching/beating default v2rayN speed).
+# 1. Routing strategy (IPIfNonMatch)
 $routingBasic = Ensure-SubObject -Parent $cfg -Name "RoutingBasicItem"
 Set-JsonProp -Obj $routingBasic -Name "DomainStrategy" -Value "IPIfNonMatch"
 Set-JsonProp -Obj $routingBasic -Name "DomainStrategy4Singbox" -Value ""
 
-# 2. Geo / SRS / Template source URLs (ConstItem) & auto-update interval (GuiItem)
+# 2. Geo / SRS / Template source URLs & weekly auto-update
 $constItem = Ensure-SubObject -Parent $cfg -Name "ConstItem"
 Set-JsonProp -Obj $constItem -Name "GeoSourceUrl" -Value $GeoSourceUrl
 Set-JsonProp -Obj $constItem -Name "SrsSourceUrl" -Value $SrsSourceUrl
@@ -213,9 +210,8 @@ Set-JsonProp -Obj $constItem -Name "RouteRulesTemplateSourceUrl" -Value $Templat
 $guiItem = Ensure-SubObject -Parent $cfg -Name "GuiItem"
 Set-JsonProp -Obj $guiItem -Name "AutoUpdateInterval" -Value 168
 
-# 3. Ultra-low-latency & anti-leak SimpleDNSItem
-# - DirectDNS: dual bare UDP (AliDNS + DNSPod, 3-15ms, skips DoH TLS handshake) + geoip:cn anti-pollution fallback
-# - RemoteDNS: dual bare TCP-53 inside encrypted proxy tunnel (0 nested DoH TLS/H2 overhead, works without proxy UDP)
+# 3. Anti-leak ultra-low-latency SimpleDNSItem
+# ParallelQuery defaults to false so Xray never fires overlapping domestic+remote queries simultaneously.
 $simpleDns = Ensure-SubObject -Parent $cfg -Name "SimpleDNSItem"
 Set-JsonProp -Obj $simpleDns -Name "DirectDNS" -Value "223.5.5.5,119.29.29.29"
 Set-JsonProp -Obj $simpleDns -Name "RemoteDNS" -Value "tcp://1.1.1.1,tcp://8.8.8.8"
@@ -223,14 +219,13 @@ Set-JsonProp -Obj $simpleDns -Name "BootstrapDNS" -Value "223.5.5.5"
 Set-JsonProp -Obj $simpleDns -Name "DirectExpectedIPs" -Value "geoip:cn"
 Set-JsonProp -Obj $simpleDns -Name "BlockAAAAQuery" -Value ([bool]$BlockIPv6)
 Set-JsonProp -Obj $simpleDns -Name "ServeStale" -Value $true
-Set-JsonProp -Obj $simpleDns -Name "ParallelQuery" -Value $true
+Set-JsonProp -Obj $simpleDns -Name "ParallelQuery" -Value ([bool]$EnableParallelQuery)
+Set-JsonProp -Obj $simpleDns -Name "GlobalFakeIp" -Value $false
 if ($UltraFastFakeIP) {
-    # Overseas checkout/ordering mode: 0.1ms FakeIP for overseas domains while domestic domains stay real IP
     Set-JsonProp -Obj $simpleDns -Name "FakeIP" -Value $true
-    Set-JsonProp -Obj $simpleDns -Name "GlobalFakeIp" -Value $false
 }
 
-# 4. Keep TUN stack on gvisor (sing-box 1.14.x mixed stack can silently stall on Windows 11 after S3 sleep/wake)
+# 4. Keep TUN stack on gvisor
 $tunStabilized = $false
 if ($null -ne $cfg.PSObject.Properties["TunModeItem"] -and $null -ne $cfg.TunModeItem) {
     if ($cfg.TunModeItem.Stack -eq "mixed") {
@@ -239,24 +234,25 @@ if ($null -ne $cfg.PSObject.Properties["TunModeItem"] -and $null -ne $cfg.TunMod
     }
 }
 
-Write-Info "Applying the following Auto-v4.3 settings:"
+Write-Info "Applying the following Auto-v4.4 Unified settings:"
 Write-Host "  - ConstItem.GeoSourceUrl                : $GeoSourceUrl"
 Write-Host "  - ConstItem.SrsSourceUrl                : $SrsSourceUrl"
 Write-Host "  - ConstItem.RouteRulesTemplateSourceUrl : $TemplateSourceUrl"
-Write-Host "  - GuiItem.AutoUpdateInterval            : 168h (weekly, avoids unnecessary background churn)"
-Write-Host "  - RoutingBasicItem.DomainStrategy       : IPIfNonMatch (0 pre-routing resolve wait)"
-Write-Host "  - SimpleDNSItem.DirectDNS               : 223.5.5.5,119.29.29.29 (fast dual UDP)"
-Write-Host "  - SimpleDNSItem.RemoteDNS               : tcp://1.1.1.1,tcp://8.8.8.8 (in-tunnel TCP-53)"
+Write-Host "  - GuiItem.AutoUpdateInterval            : 168h (weekly)"
+Write-Host "  - RoutingBasicItem.DomainStrategy       : IPIfNonMatch"
+Write-Host "  - SimpleDNSItem.DirectDNS               : 223.5.5.5,119.29.29.29"
+Write-Host "  - SimpleDNSItem.RemoteDNS               : tcp://1.1.1.1,tcp://8.8.8.8"
 Write-Host "  - SimpleDNSItem.BootstrapDNS            : 223.5.5.5"
-Write-Host "  - SimpleDNSItem.DirectExpectedIPs       : geoip:cn (anti-pollution fallback)"
-Write-Host "  - SimpleDNSItem.BlockAAAAQuery          : $([bool]$BlockIPv6) (pass -BlockIPv6 on IPv4-only networks)"
+Write-Host "  - SimpleDNSItem.DirectExpectedIPs       : geoip:cn"
+Write-Host "  - SimpleDNSItem.BlockAAAAQuery          : $([bool]$BlockIPv6) (default false keeps IPv6)"
 Write-Host "  - SimpleDNSItem.ServeStale              : true (0.2ms optimistic DNS cache)"
-Write-Host "  - SimpleDNSItem.ParallelQuery           : true (parallel DNS race)"
+Write-Host "  - SimpleDNSItem.ParallelQuery           : $([bool]$EnableParallelQuery) (default false prevents Xray DNS cross-leaks)"
+Write-Host "  - SimpleDNSItem.GlobalFakeIp            : false"
 if ($UltraFastFakeIP) {
-    Write-Host "  - SimpleDNSItem.FakeIP                  : true (GlobalFakeIp=false, 0.1ms overseas DNS)"
+    Write-Host "  - SimpleDNSItem.FakeIP                  : true (overseas-only FakeIP)"
 }
 if ($tunStabilized) {
-    Write-Host "  - TunModeItem.Stack                     : mixed -> gvisor (avoid Windows 11 sleep/wake TUN stall)"
+    Write-Host "  - TunModeItem.Stack                     : mixed -> gvisor"
 }
 
 $geoDir = Resolve-GeoTargetDir -RootDir $targetDir
@@ -267,19 +263,16 @@ if ($DryRun) {
     return
 }
 
-# Backup original guiNConfig.json
 $ts = Get-Date -Format "yyyyMMdd-HHmmss"
 $bakPath = "$configPath.bak.$ts"
 Copy-Item -Path $configPath -Destination $bakPath -Force
 Write-Ok "Backed up original config: $bakPath"
 
-# Write updated JSON (UTF-8 without BOM)
 $updatedJson = $cfg | ConvertTo-Json -Depth 20
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllText($configPath, $updatedJson + "`n", $utf8NoBom)
 Write-Ok "Saved updated config: $configPath"
 
-# Stage & SHA-256 verify BOTH geoip.dat and geosite.dat first, then swap atomically with rollback
 if (-not $SkipGeoDownload) {
     Write-Info "Downloading & SHA-256 verifying both geoip.dat and geosite.dat before swapping..."
     $tmpDir = Join-Path $env:TEMP "v2ray-rules-auto-$ts"
@@ -303,7 +296,6 @@ if (-not $SkipGeoDownload) {
             Write-Ok "Verified staged file: $fname"
         }
 
-        # Both files verified; back up existing .dat files and swap together
         foreach ($fname in $datNames) {
             $dest = Join-Path $geoDir $fname
             if (Test-Path $dest) {
@@ -336,5 +328,5 @@ Write-Host ""
 Write-Host "================ Done! Final Step in v2rayN ================" -ForegroundColor Green
 Write-Host "1. Re-open v2rayN;"
 Write-Host "2. Settings -> Routing Setting -> Import rulesets (top-left);"
-Write-Host "3. Select the 'Auto-v4.3' smart routing preset (adblock or noad) and click Confirm!"
+Write-Host "3. Enable the single unified 'Auto-v4.4' smart routing rule and click Confirm!"
 Write-Host "============================================================" -ForegroundColor Green

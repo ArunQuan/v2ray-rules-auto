@@ -28,6 +28,7 @@ RAW_BASE = "https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/v2r
 
 MIN_ADBLOCK_RULES = 500
 MAX_ADBLOCK_SHRINK_PCT = 20.0
+AUTO_ADBLOCK_REMARKS_PREFIX = "国内外精准纯广告拦截("
 
 AWAVENUE_ONLY_ADS_URL = (
     "https://raw.githubusercontent.com/TG-Twilight/AWAvenue-Ads-Rule/main/Filters/"
@@ -304,6 +305,15 @@ PRE_CN_OVERSEAS_QUIC_DOMAINS = [
     "domain:g.cn",
 ]
 
+# Post-CN overseas geosites whose UDP/443 QUIC is rejected at routing layer (ruleType=1, zero DNS NXDOMAIN)
+# BEFORE the protocol-agnostic overseas proxy rules, so non-443 UDP (e.g. UDP/5000) ALWAYS routes via proxy
+# even if DNS ever returned a domestic/polluted IP (eliminates non-443 UDP -> geoip:cn direct leak).
+POST_CN_OVERSEAS_QUIC_DOMAINS = [
+    "geosite:google",
+    "geosite:category-ai-!cn",
+    "geosite:geolocation-!cn",
+]
+
 # Split strictly into region-qualified geosites (*@cn) vs non-region items.
 # Why: v2rayN 7.25.6 SingboxDnsService.cs splits a single direct rule when DirectExpectedIPs=geoip:cn
 # is enabled AND calls BuildMultiRules twice with the SAME item.Id, causing sing-box to crash with
@@ -317,6 +327,8 @@ CN_REGION_CDN_GEOSITES = [
 
 CN_NON_REGION_DIRECT_DOMAINS = [
     "geosite:category-public-tracker",
+    "domain:googleapis.cn",
+    "domain:gstatic.cn",
     "domain:steamcontent.com",
     "domain:msftconnecttest.com",
     "domain:msftncsi.com",
@@ -436,6 +448,17 @@ def _parse_awavenue_text(txt: str) -> tuple[set[str], set[str]]:
     return exact, suffix
 
 
+def is_auto_adblock_rule(rule: dict) -> bool:
+    """Explicitly identify the auto-compiled pure-ad rule (distinct from user custom-block.txt rules)."""
+    return (
+        rule.get("outboundTag") == "block"
+        and bool(rule.get("domain"))
+        and not rule.get("port")
+        and not rule.get("network")
+        and str(rule.get("remarks") or "").startswith(AUTO_ADBLOCK_REMARKS_PREFIX)
+    )
+
+
 def _previous_published_ad_count() -> int:
     wl_path = OUT_DIR / "whitelist.json"
     if not wl_path.is_file():
@@ -443,7 +466,7 @@ def _previous_published_ad_count() -> int:
     try:
         rules = json.loads(wl_path.read_text(encoding="utf-8"))
         for r in rules:
-            if r.get("outboundTag") == "block" and r.get("domain") and not r.get("port") and not r.get("network"):
+            if is_auto_adblock_rule(r):
                 return len(r["domain"])
     except Exception:
         return 0
@@ -653,22 +676,31 @@ def build_whitelist(
         },
     ])
 
-    # Known overseas domains on TCP go immediately to proxy (0 pre-routing resolve wait under IPIfNonMatch);
-    # overseas UDP/443 falls through to the domainless UDP/443 block rule below.
+    # Known overseas domains:
+    # 1) Reject UDP/443 QUIC at routing layer ONLY (ruleType=1 -> zero TUN DNS NXDOMAIN);
+    # 2) Route ALL remaining TCP & non-443 UDP (e.g. UDP/5000 games/voice/Telegram) strictly to proxy
+    #    BEFORE IP rules so polluted/domestic CDN IPs can NEVER hijack overseas non-443 UDP into geoip:cn direct.
     rules.extend([
         {
-            "outboundTag": "proxy",
+            "outboundTag": "block",
             "enabled": True,
-            "remarks": "Google与海外AI服务代理(TCP；UDP443落入底部阻断防QUIC断流)",
-            "domain": ["geosite:google", "geosite:category-ai-!cn"],
-            "network": "tcp",
+            "ruleType": 1,
+            "remarks": "阻断海外核心域QUIC(UDP443)强制稳定TCP（仅路由层，零DNS NXDOMAIN）",
+            "domain": POST_CN_OVERSEAS_QUIC_DOMAINS,
+            "port": "443",
+            "network": "udp",
         },
         {
             "outboundTag": "proxy",
             "enabled": True,
-            "remarks": "境外域名代理(TCP；UDP443落入底部阻断防QUIC断流)",
+            "remarks": "Google与海外AI服务代理（TCP与非443 UDP全代理，防污染IP漏直连）",
+            "domain": ["geosite:google", "geosite:category-ai-!cn"],
+        },
+        {
+            "outboundTag": "proxy",
+            "enabled": True,
+            "remarks": "境外域名代理（TCP与非443 UDP全代理，防污染IP漏直连）",
             "domain": ["geosite:geolocation-!cn"],
-            "network": "tcp",
         },
         # --- IP规则区（全部位于domain规则之后；IPIfNonMatch 仅对未收录域名才触发 resolve + geoip:cn）---
         {
@@ -692,7 +724,7 @@ def build_whitelist(
         {
             "outboundTag": "block",
             "enabled": True,
-            "remarks": "阻断海外流量QUIC(UDP443)强制稳定TCP（不带domain，兼容v2rayN TUN）",
+            "remarks": "阻断未知海外流量QUIC(UDP443)强制稳定TCP（不带domain，兼容v2rayN TUN）",
             "port": "443",
             "network": "udp",
         },
@@ -702,196 +734,8 @@ def build_whitelist(
     return rules
 
 
-def build_global(
-    *,
-    strict_ads: list[str],
-    custom_block: list[str],
-    custom_direct: list[str],
-) -> list[dict]:
-    rules: list[dict] = []
-    if custom_block:
-        rules.append({
-            "outboundTag": "block",
-            "enabled": True,
-            "ruleType": 1,
-            "remarks": "自定义拦截(仅路由层拦截)",
-            "domain": custom_block,
-        })
-    if custom_direct:
-        _append_safe_direct_rules(rules, custom_direct, "自定义直连")
-    rules.extend([
-        {
-            "outboundTag": "direct",
-            "enabled": True,
-            "remarks": "局域网域名直连",
-            "domain": ["geosite:private"],
-        },
-        {
-            "outboundTag": "block",
-            "enabled": True,
-            "ruleType": 1,
-            "remarks": f"国内外精准纯广告拦截({len(strict_ads)}条；仅路由TCP RST秒拒)",
-            "domain": strict_ads,
-        },
-        {
-            "outboundTag": "direct",
-            "enabled": True,
-            "remarks": "局域网IP直连",
-            "ip": ["geoip:private"],
-        },
-        {
-            "outboundTag": "block",
-            "enabled": True,
-            "remarks": "阻断代理流量QUIC(UDP443)强制稳定TCP",
-            "port": "443",
-            "network": "udp",
-        },
-        {
-            "outboundTag": "proxy",
-            "enabled": True,
-            "remarks": "其余全部代理",
-            "port": "0-65535",
-            "network": "tcp,udp",
-        },
-    ])
-    return rules
-
-
-def build_blacklist(
-    *,
-    strict_ads: list[str],
-    custom_block: list[str],
-    custom_direct: list[str],
-    custom_proxy: list[str],
-) -> list[dict]:
-    rules: list[dict] = [
-        {
-            "outboundTag": "direct",
-            "enabled": True,
-            "remarks": "BitTorrent直连",
-            "protocol": ["bittorrent"],
-        },
-    ]
-    if custom_block:
-        rules.append({
-            "outboundTag": "block",
-            "enabled": True,
-            "ruleType": 1,
-            "remarks": "自定义拦截(仅路由层拦截)",
-            "domain": custom_block,
-        })
-    if custom_direct:
-        _append_safe_direct_rules(rules, custom_direct, "自定义直连")
-    if custom_proxy:
-        rules.append({
-            "outboundTag": "proxy",
-            "enabled": True,
-            "remarks": "自定义代理",
-            "domain": custom_proxy,
-        })
-    rules.extend([
-        {
-            "outboundTag": "direct",
-            "enabled": True,
-            "remarks": "局域网域名直连",
-            "domain": ["geosite:private"],
-        },
-        {
-            "outboundTag": "block",
-            "enabled": True,
-            "ruleType": 1,
-            "remarks": f"国内外精准纯广告拦截({len(strict_ads)}条；仅路由TCP RST秒拒)",
-            "domain": strict_ads,
-        },
-        {
-            "outboundTag": "proxy",
-            "enabled": True,
-            "remarks": "Apple全系服务代理",
-            "domain": APPLE_ALL_PROXY_DOMAINS,
-        },
-        {
-            "outboundTag": "proxy",
-            "enabled": True,
-            "remarks": "TikTok国际核心域名代理",
-            "domain": TIKTOK_OVERSEAS_DOMAINS,
-        },
-        {
-            "outboundTag": "proxy",
-            "enabled": True,
-            "remarks": "Google中国跳转域名代理",
-            "domain": ["domain:google.cn", "domain:g.cn"],
-        },
-        {
-            "outboundTag": "direct",
-            "enabled": True,
-            "remarks": "国内域名与区域CDN直连（保留国内QUIC）",
-            "domain": [
-                "geosite:cn",
-                "geosite:tld-cn",
-                *CN_REGION_CDN_GEOSITES,
-            ],
-        },
-        {
-            "outboundTag": "direct",
-            "enabled": True,
-            "remarks": "微软更新/联网检测/BT Tracker直连（非区域独立组）",
-            "domain": CN_NON_REGION_DIRECT_DOMAINS,
-        },
-        {
-            "outboundTag": "proxy",
-            "enabled": True,
-            "remarks": "Google与海外AI服务代理",
-            "domain": ["geosite:google", "geosite:category-ai-!cn"],
-        },
-        {
-            "outboundTag": "proxy",
-            "enabled": True,
-            "remarks": "境外公共DNS域名代理",
-            "domain": FOREIGN_DNS_DOMAINS,
-        },
-        {
-            "outboundTag": "proxy",
-            "enabled": True,
-            "remarks": "被墙域名代理",
-            "domain": ["geosite:gfw", "geosite:greatfire"],
-        },
-        {
-            "outboundTag": "direct",
-            "enabled": True,
-            "remarks": "局域网IP直连",
-            "ip": ["geoip:private"],
-        },
-        {
-            "outboundTag": "proxy",
-            "enabled": True,
-            "remarks": "境外公共DNS IP代理",
-            "ip": FOREIGN_DNS_IPS,
-        },
-        {
-            "outboundTag": "proxy",
-            "enabled": True,
-            "remarks": "常见海外服务IP代理",
-            "ip": [
-                "geoip:facebook",
-                "geoip:fastly",
-                "geoip:google",
-                "geoip:netflix",
-                "geoip:telegram",
-                "geoip:twitter",
-            ],
-        },
-        {
-            "outboundTag": "direct",
-            "enabled": True,
-            "remarks": "其余全部直连",
-            "port": "0-65535",
-            "network": "tcp,udp",
-        },
-    ])
-    return rules
-
-
 def build_template() -> dict:
+    """Single unified v2rayN smart routing preset (Auto-v4.4)."""
     return {
         "routingItems": [
             {
@@ -899,27 +743,9 @@ def build_template() -> dict:
                 "finalOutboundTag": "proxy",
                 "remarks": "智能分流（国内外精准去广告·极速）",
                 "url": f"{RAW_BASE}/whitelist.json",
-            },
-            {
-                "domainStrategy": "IPIfNonMatch",
-                "finalOutboundTag": "proxy",
-                "remarks": "智能分流（无去广告·极限低延迟）",
-                "url": f"{RAW_BASE}/whitelist-noad.json",
-            },
-            {
-                "domainStrategy": "AsIs",
-                "finalOutboundTag": "proxy",
-                "remarks": "全局代理",
-                "url": f"{RAW_BASE}/global.json",
-            },
-            {
-                "domainStrategy": "AsIs",
-                "finalOutboundTag": "direct",
-                "remarks": "仅代理被墙",
-                "url": f"{RAW_BASE}/blacklist.json",
-            },
+            }
         ],
-        "version": "Auto-v4.3",
+        "version": "Auto-v4.4",
     }
 
 
@@ -946,34 +772,8 @@ def main() -> None:
             custom_proxy=custom_proxy,
         ),
     )
-    write_json(
-        OUT_DIR / "whitelist-noad.json",
-        build_whitelist(
-            strict_ads=None,
-            custom_block=custom_block,
-            custom_direct=custom_direct,
-            custom_proxy=custom_proxy,
-        ),
-    )
-    write_json(
-        OUT_DIR / "global.json",
-        build_global(
-            strict_ads=strict_ads,
-            custom_block=custom_block,
-            custom_direct=custom_direct,
-        ),
-    )
-    write_json(
-        OUT_DIR / "blacklist.json",
-        build_blacklist(
-            strict_ads=strict_ads,
-            custom_block=custom_block,
-            custom_direct=custom_direct,
-            custom_proxy=custom_proxy,
-        ),
-    )
     write_json(OUT_DIR / "template.json", build_template())
-    print("Generated Auto-v4.3 v2rayN routing presets successfully.")
+    print("Generated unified Auto-v4.4 v2rayN routing preset (whitelist.json + template.json) successfully.")
 
 
 if __name__ == "__main__":

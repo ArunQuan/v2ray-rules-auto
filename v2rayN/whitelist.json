@@ -859,6 +859,8 @@
     "remarks": "微软更新/联网检测/BT Tracker直连（非区域独立组）",
     "domain": [
       "geosite:category-public-tracker",
+      "domain:googleapis.cn",
+      "domain:gstatic.cn",
       "domain:steamcontent.com",
       "domain:msftconnecttest.com",
       "domain:msftncsi.com",
@@ -871,23 +873,34 @@
     ]
   },
   {
-    "outboundTag": "proxy",
+    "outboundTag": "block",
     "enabled": true,
-    "remarks": "Google与海外AI服务代理(TCP；UDP443落入底部阻断防QUIC断流)",
+    "ruleType": 1,
+    "remarks": "阻断海外核心域QUIC(UDP443)强制稳定TCP（仅路由层，零DNS NXDOMAIN）",
     "domain": [
       "geosite:google",
-      "geosite:category-ai-!cn"
+      "geosite:category-ai-!cn",
+      "geosite:geolocation-!cn"
     ],
-    "network": "tcp"
+    "port": "443",
+    "network": "udp"
   },
   {
     "outboundTag": "proxy",
     "enabled": true,
-    "remarks": "境外域名代理(TCP；UDP443落入底部阻断防QUIC断流)",
+    "remarks": "Google与海外AI服务代理（TCP与非443 UDP全代理，防污染IP漏直连）",
+    "domain": [
+      "geosite:google",
+      "geosite:category-ai-!cn"
+    ]
+  },
+  {
+    "outboundTag": "proxy",
+    "enabled": true,
+    "remarks": "境外域名代理（TCP与非443 UDP全代理，防污染IP漏直连）",
     "domain": [
       "geosite:geolocation-!cn"
-    ],
-    "network": "tcp"
+    ]
   },
   {
     "outboundTag": "direct",
@@ -950,7 +963,7 @@
   {
     "outboundTag": "block",
     "enabled": true,
-    "remarks": "阻断海外流量QUIC(UDP443)强制稳定TCP（不带domain，兼容v2rayN TUN）",
+    "remarks": "阻断未知海外流量QUIC(UDP443)强制稳定TCP（不带domain，兼容v2rayN TUN）",
     "port": "443",
     "network": "udp"
   }
