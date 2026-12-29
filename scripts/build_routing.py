@@ -18,16 +18,19 @@ import json
 import re
 import time
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT_DIR = ROOT / "v2rayN"
 UPSTREAM_CACHE_DIR = ROOT / "upstream"
 UPSTREAM_ADS_CACHE = UPSTREAM_CACHE_DIR / "awavenue-only-ads.list"
+UPSTREAM_ADS_HEALTH = UPSTREAM_CACHE_DIR / "adblock-health.json"
 RAW_BASE = "https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/v2rayN"
 
 MIN_ADBLOCK_RULES = 500
 MAX_ADBLOCK_SHRINK_PCT = 20.0
+MAX_ADBLOCK_FALLBACK_AGE_HOURS = 168.0
 AUTO_ADBLOCK_REMARKS_PREFIX = "国内外精准纯广告拦截("
 
 AWAVENUE_ONLY_ADS_URL = (
@@ -194,6 +197,10 @@ ADBLOCK_PROTECTED_EXACT = {
     "baichuan-sdk.alicdn.com",
     "gvideo.qpic.cn",
     "adjust.cn",
+    "adjust.com",
+    "business-api.tiktok.com",
+    "ads-api.twitter.com",
+    "api-adservices.apple.com",
     "static.cloudflareinsights.com",
     "collector.github.com",
     "www.googletagmanager.com",
@@ -296,11 +303,36 @@ TIKTOK_OVERSEAS_DOMAINS = [
     "domain:musical.ly",
 ]
 
+# Verified overseas high-value services not fully covered by geosite:geolocation-!cn or shadowed by geosite:cn
+# (includes Apple appstore/mapkit, CapCut, TikTok Music, Grok, OpenAI Arkose captcha, Zed, and international AI portals)
+OVERSEAS_CORE_SUPPLEMENT_DOMAINS = [
+    "domain:appstore.com",
+    "domain:cdn-apple-mapkit.com",
+    "domain:capcut.com",
+    "domain:capcutapi.com",
+    "domain:capcutapi.us",
+    "domain:capcutcdn-us.com",
+    "domain:capcutstatic.com",
+    "domain:tiktokmusic.app",
+    "full:openai-api.arkoselabs.com",
+    "domain:grokcli.io",
+    "domain:grokusercontent.com",
+    "domain:zed.dev",
+    "domain:kimi.ai",
+    "domain:moonshot.ai",
+    "domain:qwen.ai",
+    "domain:qwenlm.ai",
+    "domain:minimax.io",
+    "domain:qoder.com",
+    "domain:lovart.ai",
+]
+
 # Pre-CN overseas domains whose UDP/443 QUIC is rejected at routing layer (ruleType=1, zero DNS NXDOMAIN)
 # so they never fall through to geosite:cn and leak real direct IP.
 PRE_CN_OVERSEAS_QUIC_DOMAINS = [
     *APPLE_ALL_PROXY_DOMAINS,
     *TIKTOK_OVERSEAS_DOMAINS,
+    *OVERSEAS_CORE_SUPPLEMENT_DOMAINS,
     "domain:google.cn",
     "domain:g.cn",
 ]
@@ -329,6 +361,7 @@ CN_NON_REGION_DIRECT_DOMAINS = [
     "geosite:category-public-tracker",
     "domain:googleapis.cn",
     "domain:gstatic.cn",
+    "domain:ggpht.cn",
     "domain:steamcontent.com",
     "domain:msftconnecttest.com",
     "domain:msftncsi.com",
@@ -337,6 +370,14 @@ CN_NON_REGION_DIRECT_DOMAINS = [
     "domain:dl.delivery.mp.microsoft.com",
     "domain:officecdn.microsoft.com",
     "domain:officecdnmac.microsoft.com",
+    "full:officecdn-microsoft-com.akamaized.net",
+    "full:res.cdn.office.net",
+    "full:res-1.cdn.office.net",
+    "full:res-2.cdn.office.net",
+    "full:res-h3.public.cdn.office.net",
+    "full:statics.teams.cdn.office.net",
+    "domain:b.c2r.ts.cdn.office.net",
+    "domain:f.c2r.ts.cdn.office.net",
     "domain:ibytedtos.com",
 ]
 
@@ -487,7 +528,17 @@ def compile_strict_adblock_domains(
     exact_set: set[str] = set(STRICT_CN_AD_FALLBACK_EXACT)
 
     UPSTREAM_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    now_dt = datetime.now(timezone.utc)
+    now_utc = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    prev_health = {}
+    if UPSTREAM_ADS_HEALTH.is_file():
+        try:
+            prev_health = json.loads(UPSTREAM_ADS_HEALTH.read_text(encoding="utf-8"))
+        except Exception:
+            prev_health = {}
+
     loaded_from = "none"
+    used_fallback = False
     try:
         txt = fetch_text(AWAVENUE_ONLY_ADS_URL)
         ex, sf = _parse_awavenue_text(txt)
@@ -498,6 +549,7 @@ def compile_strict_adblock_domains(
         suffix_set |= sf
         loaded_from = f"upstream({len(ex) + len(sf)})"
     except Exception as exc:
+        used_fallback = True
         print(f"[WARN] Could not fetch valid AWAvenue Only.Ads ({exc}); checking local verified cache...")
         if UPSTREAM_ADS_CACHE.is_file():
             cached_txt = UPSTREAM_ADS_CACHE.read_text(encoding="utf-8", errors="replace")
@@ -541,9 +593,43 @@ def compile_strict_adblock_domains(
                 "aborting build!"
             )
 
+    if used_fallback:
+        last_ok = prev_health.get("last_success_at") or now_utc
+        try:
+            last_dt = datetime.strptime(last_ok, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+            age_hours = round(max(0.0, (now_dt - last_dt).total_seconds() / 3600.0), 2)
+        except Exception:
+            age_hours = 0.0
+        consec_fails = int(prev_health.get("consecutive_failures", 0)) + 1
+        last_ok_count = int(prev_health.get("last_success_rule_count", len(compiled)))
+    else:
+        last_ok = now_utc
+        age_hours = 0.0
+        consec_fails = 0
+        last_ok_count = len(compiled)
+
+    health_record = {
+        "source": AWAVENUE_ONLY_ADS_URL,
+        "status": "fallback" if used_fallback else "ok",
+        "checked_at_utc": now_utc,
+        "last_success_at": last_ok,
+        "consecutive_failures": consec_fails,
+        "fallback_age_hours": age_hours,
+        "max_fallback_age_hours": MAX_ADBLOCK_FALLBACK_AGE_HOURS,
+        "compiled_rule_count": len(compiled),
+        "last_success_rule_count": last_ok_count,
+    }
+    UPSTREAM_ADS_HEALTH.write_text(json.dumps(health_record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    if age_hours > MAX_ADBLOCK_FALLBACK_AGE_HOURS:
+        raise RuntimeError(
+            f"AWAvenue adblock cache fallback exceeded {MAX_ADBLOCK_FALLBACK_AGE_HOURS:.0f}h "
+            f"(fallback_age_hours={age_hours}, last_success_at={last_ok}); aborting publish!"
+        )
+
     print(
         f"[OK] Compiled strict pure-ad rules: {len(compiled)} "
-        f"({len(collapsed_suffix)} suffix + {len(clean_exact)} exact, source={loaded_from})"
+        f"({len(collapsed_suffix)} suffix + {len(clean_exact)} exact, source={loaded_from}, fallback_age_hours={age_hours})"
     )
     return compiled
 
@@ -570,6 +656,15 @@ def build_whitelist(
         _append_safe_direct_rules(rules, custom_direct, "自定义直连")
 
     if custom_proxy:
+        rules.append({
+            "outboundTag": "block",
+            "enabled": True,
+            "ruleType": 1,
+            "remarks": "阻断自定义代理QUIC(UDP443)强制稳定TCP（仅路由层，零DNS NXDOMAIN）",
+            "domain": custom_proxy,
+            "port": "443",
+            "network": "udp",
+        })
         rules.append({
             "outboundTag": "proxy",
             "enabled": True,
@@ -636,6 +731,12 @@ def build_whitelist(
             "enabled": True,
             "remarks": "TikTok国际核心域名代理（防geosite:cn截胡且不伤国内抖音）",
             "domain": TIKTOK_OVERSEAS_DOMAINS,
+        },
+        {
+            "outboundTag": "proxy",
+            "enabled": True,
+            "remarks": "海外核心补充服务代理（CapCut/AppStore/MapKit/Grok/Arkose/Zed/国际版AI）",
+            "domain": OVERSEAS_CORE_SUPPLEMENT_DOMAINS,
         },
         {
             "outboundTag": "proxy",
@@ -735,7 +836,7 @@ def build_whitelist(
 
 
 def build_template() -> dict:
-    """Single unified v2rayN smart routing preset (Auto-v4.4)."""
+    """Single unified v2rayN smart routing preset (Auto-v4.5)."""
     return {
         "routingItems": [
             {
@@ -745,7 +846,7 @@ def build_template() -> dict:
                 "url": f"{RAW_BASE}/whitelist.json",
             }
         ],
-        "version": "Auto-v4.4",
+        "version": "Auto-v4.5",
     }
 
 
@@ -773,7 +874,7 @@ def main() -> None:
         ),
     )
     write_json(OUT_DIR / "template.json", build_template())
-    print("Generated unified Auto-v4.4 v2rayN routing preset (whitelist.json + template.json) successfully.")
+    print("Generated unified Auto-v4.5 v2rayN routing preset (whitelist.json + template.json) successfully.")
 
 
 if __name__ == "__main__":

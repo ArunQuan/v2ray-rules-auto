@@ -1,16 +1,16 @@
 <#
 .SYNOPSIS
-    One-click v2rayN ultra-low-latency setup for ArunQuan/v2ray-rules-auto (Auto-v4.4 Unified).
+    One-click v2rayN ultra-low-latency setup for ArunQuan/v2ray-rules-auto (Auto-v4.5 Unified).
 .DESCRIPTION
     Pure Windows PowerShell 5.1+ native script (100% ASCII, no BOM, safe for both `irm | iex` and local execution):
     1. Auto-locates v2rayN folder (running process, common folders, or folder picker);
-    2. Backs up existing guiNConfig.json before editing (never touches your proxy nodes or subscriptions);
-    3. Writes Geo (.dat) / GitHub Pages sing-box (.srs) / Auto-v4.4 unified single-rule template URL & weekly (168h) auto-update;
-    4. Configures anti-leak ultra-low-latency DNS:
+    2. Backs up existing guiNConfig.json before editing (never touches your proxy nodes, subscriptions, or personal settings);
+    3. Writes Geo (.dat) / GitHub Pages sing-box (.srs) / Auto-v4.5 single-rule template URL into ConstItem, 168h update into GuiItem, and IPIfNonMatch into RoutingBasicItem;
+    4. Configures anti-leak ultra-low-latency SimpleDNSItem:
        - DirectDNS=223.5.5.5,119.29.29.29, RemoteDNS=tcp://1.1.1.1,tcp://8.8.8.8, DirectExpectedIPs=geoip:cn;
-       - ServeStale=true (0.2ms optimistic cache), ParallelQuery=false by default (eliminates Xray cross-group DNS leaks; pass -EnableParallelQuery to opt in), BlockAAAAQuery=false by default (keeps IPv6; pass -BlockIPv6 on IPv4-only networks), GlobalFakeIp=false;
+       - ServeStale=true, ParallelQuery=false by default (prevents Xray cross-group DNS leaks; pass -EnableParallelQuery to opt in), BlockAAAAQuery=false by default (keeps IPv6; pass -BlockIPv6 on IPv4-only networks), GlobalFakeIp=false;
        - Keeps TUN stack on stable gvisor;
-    5. Atomically downloads and SHA-256 verifies BOTH geoip.dat and geosite.dat before replacing either file (with rollback on copy failure).
+    5. Resolves ONE pinned GitHub Release tag first, downloads & SHA-256 verifies BOTH geoip.dat and geosite.dat from that exact same Release, then swaps atomically with full rollback on failure.
 .EXAMPLE
     irm https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/scripts/setup-v2rayN.ps1 | iex
 .EXAMPLE
@@ -40,7 +40,8 @@ $PagesOwner = $RepoOwner.ToLowerInvariant()
 $GeoSourceUrl = "https://github.com/$RepoOwner/$RepoName/releases/latest/download/{0}.dat"
 $SrsSourceUrl = "https://$PagesOwner.github.io/$RepoName/sing-box/rule-set-{0}/{1}.srs"
 $TemplateSourceUrl = "https://raw.githubusercontent.com/$RepoOwner/$RepoName/main/v2rayN/template.json"
-$ReleaseBase = "https://github.com/$RepoOwner/$RepoName/releases/latest/download"
+$LatestApiUrl = "https://api.github.com/repos/$RepoOwner/$RepoName/releases/latest"
+$LatestPageUrl = "https://github.com/$RepoOwner/$RepoName/releases/latest"
 
 function Write-Info([string]$Msg) { Write-Host "[INFO] $Msg" -ForegroundColor Cyan }
 function Write-Ok([string]$Msg)   { Write-Host "[ OK ] $Msg" -ForegroundColor Green }
@@ -143,9 +144,41 @@ function Download-WithOptionalProxy {
         OutFile         = $OutFile
         UseBasicParsing = $true
         TimeoutSec      = 60
+        Headers         = @{ "User-Agent" = "v2ray-rules-auto-setup/4.5" }
     }
     if ($ProxyUrl) { $params["Proxy"] = $ProxyUrl }
     Invoke-WebRequest @params
+}
+
+function Resolve-PinnedReleaseTag {
+    param([string]$ProxyUrl)
+    try {
+        $params = @{
+            Uri             = $LatestApiUrl
+            UseBasicParsing = $true
+            TimeoutSec      = 25
+            Headers         = @{ "User-Agent" = "v2ray-rules-auto-setup/4.5" }
+        }
+        if ($ProxyUrl) { $params["Proxy"] = $ProxyUrl }
+        $rel = (Invoke-WebRequest @params).Content | ConvertFrom-Json
+        if ($rel.tag_name) { return [string]$rel.tag_name }
+    } catch {}
+    # Fallback: resolve Location redirect from /releases/latest without hitting GitHub REST rate limit
+    $req = [System.Net.HttpWebRequest]::Create($LatestPageUrl)
+    $req.AllowAutoRedirect = $false
+    $req.Timeout = 25000
+    $req.UserAgent = "v2ray-rules-auto-setup/4.5"
+    if ($ProxyUrl) { $req.Proxy = New-Object System.Net.WebProxy($ProxyUrl) }
+    $resp = $req.GetResponse()
+    try {
+        $loc = $resp.Headers["Location"]
+        if ($loc -and $loc -match "/releases/tag/([^/\?]+)") {
+            return $Matches[1]
+        }
+    } finally {
+        $resp.Close()
+    }
+    throw "Unable to resolve a pinned Release tag from $LatestPageUrl"
 }
 
 function Resolve-GeoTargetDir {
@@ -162,9 +195,9 @@ function Resolve-GeoTargetDir {
 }
 
 Write-Host ""
-Write-Host "=========================================================" -ForegroundColor Magenta
-Write-Host "  v2rayN Auto-v4.4 Unified Setup (ArunQuan/v2ray-rules-auto)" -ForegroundColor Magenta
-Write-Host "=========================================================" -ForegroundColor Magenta
+Write-Host "===========================================================" -ForegroundColor Magenta
+Write-Host "  v2rayN Auto-v4.5 Unified Setup (ArunQuan/v2ray-rules-auto)" -ForegroundColor Magenta
+Write-Host "===========================================================" -ForegroundColor Magenta
 
 $targetDir = Find-V2rayNDir -Hint $V2rayNDir
 Write-Ok "Detected v2rayN directory: $targetDir"
@@ -196,7 +229,7 @@ if (-not (Test-Path $configPath)) {
 $rawJson = [System.IO.File]::ReadAllText($configPath, [System.Text.Encoding]::UTF8)
 $cfg = $rawJson | ConvertFrom-Json
 
-# 1. Routing strategy (IPIfNonMatch)
+# 1. Routing strategy (compatible with current & newer v2rayN RoutingBasicItem)
 $routingBasic = Ensure-SubObject -Parent $cfg -Name "RoutingBasicItem"
 Set-JsonProp -Obj $routingBasic -Name "DomainStrategy" -Value "IPIfNonMatch"
 Set-JsonProp -Obj $routingBasic -Name "DomainStrategy4Singbox" -Value ""
@@ -211,7 +244,6 @@ $guiItem = Ensure-SubObject -Parent $cfg -Name "GuiItem"
 Set-JsonProp -Obj $guiItem -Name "AutoUpdateInterval" -Value 168
 
 # 3. Anti-leak ultra-low-latency SimpleDNSItem
-# ParallelQuery defaults to false so Xray never fires overlapping domestic+remote queries simultaneously.
 $simpleDns = Ensure-SubObject -Parent $cfg -Name "SimpleDNSItem"
 Set-JsonProp -Obj $simpleDns -Name "DirectDNS" -Value "223.5.5.5,119.29.29.29"
 Set-JsonProp -Obj $simpleDns -Name "RemoteDNS" -Value "tcp://1.1.1.1,tcp://8.8.8.8"
@@ -234,7 +266,7 @@ if ($null -ne $cfg.PSObject.Properties["TunModeItem"] -and $null -ne $cfg.TunMod
     }
 }
 
-Write-Info "Applying the following Auto-v4.4 Unified settings:"
+Write-Info "Applying the following Auto-v4.5 Unified settings:"
 Write-Host "  - ConstItem.GeoSourceUrl                : $GeoSourceUrl"
 Write-Host "  - ConstItem.SrsSourceUrl                : $SrsSourceUrl"
 Write-Host "  - ConstItem.RouteRulesTemplateSourceUrl : $TemplateSourceUrl"
@@ -274,18 +306,22 @@ $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 Write-Ok "Saved updated config: $configPath"
 
 if (-not $SkipGeoDownload) {
-    Write-Info "Downloading & SHA-256 verifying both geoip.dat and geosite.dat before swapping..."
+    Write-Info "Resolving pinned latest Release tag and verifying BOTH geoip.dat & geosite.dat before swapping..."
     $tmpDir = Join-Path $env:TEMP "v2ray-rules-auto-$ts"
     New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
     $datNames = @("geoip.dat", "geosite.dat")
     $staged = @{}
     $backedUp = @{}
     try {
+        $pinnedTag = Resolve-PinnedReleaseTag -ProxyUrl $Proxy
+        $pinnedBase = "https://github.com/$RepoOwner/$RepoName/releases/download/$pinnedTag"
+        Write-Ok "Pinned Release tag: $pinnedTag (both .dat files guaranteed from same build)"
+
         foreach ($fname in $datNames) {
             $datTmp = Join-Path $tmpDir $fname
             $shaTmp = Join-Path $tmpDir "$fname.sha256sum"
-            Download-WithOptionalProxy -Url "$ReleaseBase/$fname" -OutFile $datTmp -ProxyUrl $Proxy
-            Download-WithOptionalProxy -Url "$ReleaseBase/$fname.sha256sum" -OutFile $shaTmp -ProxyUrl $Proxy
+            Download-WithOptionalProxy -Url "$pinnedBase/$fname" -OutFile $datTmp -ProxyUrl $Proxy
+            Download-WithOptionalProxy -Url "$pinnedBase/$fname.sha256sum" -OutFile $shaTmp -ProxyUrl $Proxy
 
             $expectedHash = ((Get-Content -Path $shaTmp -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
             $actualHash = (Get-FileHash -Path $datTmp -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -293,7 +329,7 @@ if (-not $SkipGeoDownload) {
                 throw "$fname SHA-256 mismatch! expected=$expectedHash actual=$actualHash"
             }
             $staged[$fname] = $datTmp
-            Write-Ok "Verified staged file: $fname"
+            Write-Ok "Verified staged file: $fname (release $pinnedTag)"
         }
 
         foreach ($fname in $datNames) {
@@ -308,7 +344,7 @@ if (-not $SkipGeoDownload) {
             foreach ($fname in $datNames) {
                 Copy-Item -Path $staged[$fname] -Destination (Join-Path $geoDir $fname) -Force
             }
-            Write-Ok "Atomically updated both geoip.dat and geosite.dat."
+            Write-Ok "Atomically updated both geoip.dat and geosite.dat from release $pinnedTag."
         } catch {
             Write-Warn "Swap failed ($($_.Exception.Message)); rolling back previous .dat files..."
             foreach ($fname in $backedUp.Keys) {
@@ -328,5 +364,6 @@ Write-Host ""
 Write-Host "================ Done! Final Step in v2rayN ================" -ForegroundColor Green
 Write-Host "1. Re-open v2rayN;"
 Write-Host "2. Settings -> Routing Setting -> Import rulesets (top-left);"
-Write-Host "3. Enable the single unified 'Auto-v4.4' smart routing rule and click Confirm!"
+Write-Host "3. Enable the single unified 'Auto-v4.5' smart routing rule and click Confirm!"
+Write-Host "   (Note: GeoFiles updates only refresh .dat/.srs; re-import routing whenever version upgrades.)"
 Write-Host "============================================================" -ForegroundColor Green

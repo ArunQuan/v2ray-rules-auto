@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Validate the unified Auto-v4.4 v2rayN routing preset and .dat/.srs artifacts with real Xray and sing-box binaries.
+"""Validate unified Auto-v4.5 v2rayN routing preset and .dat/.srs artifacts with real Xray and sing-box binaries.
 
 Covers:
-  - Single-preset template.json verification (Auto-v4.4, 1 unified routingItem)
-  - Explicit auto-adblock vs custom-block separation (custom-block.txt with 1..N items never breaks CI)
-  - 1:1 reproduction of v2rayN 7.25.6 SingboxDnsService + SingboxRoutingService translation across
-    ALL 4 combinations (RealIP/FakeIP x BlockAAAA=false/true) with explicit 0-NXDOMAIN assertion
+  - Single-preset template.json verification (Auto-v4.5, 1 unified routingItem)
+  - AWAvenue adblock cache health & 168h UTC age guard (upstream/adblock-health.json)
+  - Explicit auto-adblock vs custom-block separation (custom-block.txt 0/1/500 safe)
+  - 1:1 reproduction of v2rayN 7.25.6 SingboxDnsService + SingboxRoutingService across ALL 8 combinations:
+      (RealIP / FakeIP) x (IPv6-ON / BlockAAAA) x (Serial DNS / Parallel DNS)
+    with explicit 0-NXDOMAIN assertion on every single generated config
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 AUTO_ADBLOCK_REMARKS_PREFIX = "国内外精准纯广告拦截("
+MAX_ADBLOCK_FALLBACK_AGE_HOURS = 168.0
 
 REQUIRED_GEOIP_SRS = [
     "geoip-cn.srs",
@@ -63,6 +66,25 @@ def _is_auto_adblock_rule(rule: dict) -> bool:
     )
 
 
+def check_adblock_cache_health(health: dict | None = None) -> None:
+    if health is None:
+        hp = ROOT / "upstream" / "adblock-health.json"
+        if not hp.is_file():
+            raise RuntimeError(f"Missing adblock cache health file: {hp}")
+        health = json.loads(hp.read_text(encoding="utf-8"))
+    age = float(health.get("fallback_age_hours", 0.0))
+    if age > MAX_ADBLOCK_FALLBACK_AGE_HOURS:
+        raise RuntimeError(
+            f"AWAvenue adblock cache fallback exceeded {MAX_ADBLOCK_FALLBACK_AGE_HOURS:.0f}h "
+            f"(fallback_age_hours={age}, last_success_at={health.get('last_success_at')})!"
+        )
+    print(
+        f"[OK] AdBlock cache health: status={health.get('status')}, "
+        f"last_success_at={health.get('last_success_at')}, fallback_age_hours={age}, "
+        f"rules={health.get('compiled_rule_count')}"
+    )
+
+
 def check_v2rayn_tun_dns_safety() -> None:
     """Guard against known v2rayN SingboxDnsService / SingboxRoutingService traps."""
     tpl = json.loads((ROOT / "v2rayN" / "template.json").read_text(encoding="utf-8"))
@@ -90,7 +112,6 @@ def check_v2rayn_tun_dns_safety() -> None:
         if not r.get("enabled", True):
             continue
 
-        # Guard 1: IPIfNonMatch whitelist must not contain an explicit 0-65535 catch-all rule
         if r.get("port") == "0-65535" and not r.get("domain") and not r.get("ip"):
             raise RuntimeError(
                 f"{name}[{idx}] contains explicit 0-65535 catch-all rule that breaks IPIfNonMatch geoip:cn fallback!"
@@ -98,7 +119,6 @@ def check_v2rayn_tun_dns_safety() -> None:
 
         domains = r.get("domain") or []
 
-        # Guard 2: Never mix CN-region geosites with non-region domains in one direct rule
         if r.get("outboundTag") == "direct" and domains and r.get("ruleType") != 1:
             reg = [d for d in domains if _is_cn_region_geosite(d)]
             non_reg = [d for d in domains if not _is_cn_region_geosite(d)]
@@ -107,7 +127,6 @@ def check_v2rayn_tun_dns_safety() -> None:
                     f"{name}[{idx}] mixes CN-region geosite {reg} with non-region entries {non_reg} in one direct rule!"
                 )
 
-        # Guard 2b: Overseas proxy rules MUST NOT restrict network to tcp-only (prevents non-443 UDP -> geoip:cn leak)
         if r.get("outboundTag") == "proxy" and domains and r.get("network") == "tcp":
             raise RuntimeError(
                 f"{name}[{idx}] restricts proxy domain rule to network=tcp, which leaks non-443 UDP to geoip:cn!"
@@ -116,15 +135,11 @@ def check_v2rayn_tun_dns_safety() -> None:
         if r.get("outboundTag") != "block" or not domains:
             continue
 
-        # Guard 3: Every block+domain rule MUST set ruleType=1 (ERuleType.Routing) -> 0 sing-box DNS NXDOMAIN
         if r.get("ruleType") != 1:
-            raise RuntimeError(
-                f"{name}[{idx}] outboundTag=block + domain must set ruleType=1 (ERuleType.Routing)!"
-            )
+            raise RuntimeError(f"{name}[{idx}] outboundTag=block + domain must set ruleType=1 (ERuleType.Routing)!")
         if "geosite:category-ads-all" in domains:
             raise RuntimeError(f"{name}[{idx}] references bloated geosite:category-ads-all!")
 
-        # Guard 4: Explicitly check the auto-compiled pure-ad rule (custom-block.txt can safely have 1..N entries)
         if _is_auto_adblock_rule(r):
             auto_ad_rules_found += 1
             if len(domains) < 500:
@@ -137,15 +152,18 @@ def check_v2rayn_tun_dns_safety() -> None:
                 "full:mapi.m.jd.com",
                 "full:kepler.jd.com",
                 "full:hybrid.miniapp.taobao.com",
+                "full:adjust.com",
+                "full:business-api.tiktok.com",
+                "full:ads-api.twitter.com",
+                "full:api-adservices.apple.com",
                 "full:static.cloudflareinsights.com",
                 "full:collector.github.com",
                 "domain:googletagmanager.com",
                 "domain:google-analytics.com",
             ):
                 if protected in domains:
-                    raise RuntimeError(f"{name}[{idx}] leaked protected e-commerce/analytics domain: {protected}")
+                    raise RuntimeError(f"{name}[{idx}] leaked protected e-commerce/business/analytics domain: {protected}")
 
-            # Guard 5: No earlier direct domain/full rule may shadow any auto pure-ad entry
             earlier_direct_suffix: set[str] = set()
             earlier_direct_exact: set[str] = set()
             for prev in raw_rules[:idx]:
@@ -189,18 +207,13 @@ def test_xray(xray_bin: Path, asset_dir: Path) -> None:
 
     cfg = {
         "log": {"loglevel": "warning"},
-        "inbounds": [
-            {"port": 10808, "listen": "127.0.0.1", "protocol": "socks", "settings": {}}
-        ],
+        "inbounds": [{"port": 10808, "listen": "127.0.0.1", "protocol": "socks", "settings": {}}],
         "outbounds": [
             {"tag": "proxy", "protocol": "freedom"},
             {"tag": "direct", "protocol": "freedom"},
             {"tag": "block", "protocol": "blackhole"},
         ],
-        "routing": {
-            "domainStrategy": "IPIfNonMatch",
-            "rules": xray_rules,
-        },
+        "routing": {"domainStrategy": "IPIfNonMatch", "rules": xray_rules},
     }
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as tf:
         json.dump(cfg, tf, ensure_ascii=False, indent=2)
@@ -256,9 +269,15 @@ def _parse_v2_ips_to_sbox(ips: list[str]) -> dict:
     return rule
 
 
-def _build_parallel_dns_rules(rule: dict, item_id: str, dns_tags: list[str], *, speculative: bool = False, respond_rule_set: list[str] | None = None) -> list[dict]:
-    evals = []
-    resps = []
+def _build_parallel_dns_rules(
+    rule: dict,
+    item_id: str,
+    dns_tags: list[str],
+    *,
+    speculative: bool = False,
+    respond_rule_set: list[str] | None = None,
+) -> list[dict]:
+    evals, resps = [], []
     for tag in dns_tags:
         er = copy.deepcopy(rule)
         er["action"] = "evaluate"
@@ -275,6 +294,31 @@ def _build_parallel_dns_rules(rule: dict, item_id: str, dns_tags: list[str], *, 
     return evals + resps
 
 
+def _build_serial_dns_rules(
+    rule: dict,
+    item_id: str,
+    dns_tags: list[str],
+    *,
+    respond_rule_set: list[str] | None = None,
+) -> list[dict]:
+    """Mirror v2rayN 7.25.6 SingboxDnsService serial DNS generation when ParallelQuery=false."""
+    out: list[dict] = []
+    if respond_rule_set:
+        for tag in dns_tags:
+            er = copy.deepcopy(rule)
+            er["action"] = "evaluate"
+            er["server"] = tag
+            etag = f"{tag}-{item_id}"
+            er["tag"] = etag
+            out.append(er)
+            out.append({"action": "respond", "match_response": etag, "rule_set": list(respond_rule_set)})
+    else:
+        r = copy.deepcopy(rule)
+        r["server"] = dns_tags[0]
+        out.append(r)
+    return out
+
+
 def _translate_preset_like_v2rayn(
     raw_rules: list[dict],
     *,
@@ -283,8 +327,9 @@ def _translate_preset_like_v2rayn(
     rule_sets: list[dict],
     fakeip: bool,
     block_aaaa: bool,
+    parallel_query: bool,
 ) -> dict:
-    """1:1 mirror of v2rayN 7.25.6 SingboxDnsService + SingboxRoutingService."""
+    """1:1 mirror of v2rayN 7.25.6 SingboxDnsService + SingboxRoutingService (serial & parallel DNS)."""
     direct_tags = ["direct-dns-1", "direct-dns-2"]
     remote_tags = ["remote-dns-1", "remote-dns-2"]
     dns_servers: list[dict] = [
@@ -337,10 +382,17 @@ def _translate_preset_like_v2rayn(
                         rule4_expected = copy.deepcopy(drule)
                         rule4_expected["rule_set"] = reg_rs
                     if drule:
-                        dns_rules.extend(_build_parallel_dns_rules(drule, item_id, direct_tags))
+                        if parallel_query:
+                            dns_rules.extend(_build_parallel_dns_rules(drule, item_id, direct_tags))
+                        else:
+                            dns_rules.extend(_build_serial_dns_rules(drule, item_id, direct_tags))
                     if rule4_expected is not None:
-                        dns_rules.extend(_build_parallel_dns_rules(rule4_expected, item_id, direct_tags, respond_rule_set=["geoip-cn"]))
-                        dns_rules.extend(_build_parallel_dns_rules(rule4_expected, item_id, remote_tags, speculative=True))
+                        if parallel_query:
+                            dns_rules.extend(_build_parallel_dns_rules(rule4_expected, item_id, direct_tags, respond_rule_set=["geoip-cn"]))
+                            dns_rules.extend(_build_parallel_dns_rules(rule4_expected, item_id, remote_tags, speculative=True))
+                        else:
+                            dns_rules.extend(_build_serial_dns_rules(rule4_expected, item_id, direct_tags, respond_rule_set=["geoip-cn"]))
+                            dns_rules.extend(_build_serial_dns_rules(rule4_expected, f"{item_id}-fb", remote_tags))
                 elif outbound == "block":
                     drule["action"] = "predefined"
                     drule["rcode"] = "NXDOMAIN"
@@ -352,7 +404,10 @@ def _translate_preset_like_v2rayn(
                         fr["query_type"] = [1, 28]
                         fr["rewrite_ttl"] = 1
                         dns_rules.append(fr)
-                    dns_rules.extend(_build_parallel_dns_rules(drule, item_id, remote_tags))
+                    if parallel_query:
+                        dns_rules.extend(_build_parallel_dns_rules(drule, item_id, remote_tags))
+                    else:
+                        dns_rules.extend(_build_serial_dns_rules(drule, item_id, remote_tags))
 
         if rule_type != 2:
             srule: dict = {}
@@ -365,8 +420,7 @@ def _translate_preset_like_v2rayn(
             if r.get("network"):
                 srule["network"] = [n.strip() for n in r["network"].split(",") if n.strip()]
             if r.get("port"):
-                ports = []
-                port_ranges = []
+                ports, port_ranges = [], []
                 for p in str(r["port"]).split(","):
                     p = p.strip()
                     if "-" in p:
@@ -393,7 +447,8 @@ def _translate_preset_like_v2rayn(
     use_direct_dns = final_tag == "direct"
     if (not use_direct_dns) and fakeip:
         dns_rules.append({"server": "fakeip", "query_type": [1, 28], "rewrite_ttl": 1})
-    dns_rules.extend(_build_parallel_dns_rules({}, "final", direct_tags if use_direct_dns else remote_tags))
+    if parallel_query:
+        dns_rules.extend(_build_parallel_dns_rules({}, "final", direct_tags if use_direct_dns else remote_tags))
 
     tun_addrs = ["172.18.0.1/30"] if block_aaaa else ["172.18.0.1/30", "fc00::172:18:0:1/126"]
     return {
@@ -442,36 +497,44 @@ def test_singbox(singbox_bin: Path, srs_dir: Path) -> None:
     checked = 0
     for fakeip in (False, True):
         for block_aaaa in (False, True):
-            cfg = _translate_preset_like_v2rayn(
-                raw_rules,
-                domain_strategy="IPIfNonMatch",
-                final_tag="proxy",
-                rule_sets=rule_sets,
-                fakeip=fakeip,
-                block_aaaa=block_aaaa,
-            )
-            nx = [r for r in cfg["dns"]["rules"] if r.get("rcode") == "NXDOMAIN"]
-            if nx:
-                raise RuntimeError(f"Translated sing-box TUN config emitted {len(nx)} NXDOMAIN DNS rules!")
-            with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as tf:
-                json.dump(cfg, tf, ensure_ascii=False, indent=2)
-                cfg_path = Path(tf.name)
-            try:
-                res = subprocess.run(
-                    [str(singbox_bin), "check", "-c", str(cfg_path)],
-                    capture_output=True,
-                    text=True,
-                    check=False,
+            for parallel_query in (False, True):
+                cfg = _translate_preset_like_v2rayn(
+                    raw_rules,
+                    domain_strategy="IPIfNonMatch",
+                    final_tag="proxy",
+                    rule_sets=rule_sets,
+                    fakeip=fakeip,
+                    block_aaaa=block_aaaa,
+                    parallel_query=parallel_query,
                 )
-                if res.returncode != 0:
+                nx = [r for r in cfg["dns"]["rules"] if r.get("rcode") == "NXDOMAIN"]
+                if nx:
                     raise RuntimeError(
-                        f"sing-box check failed (fakeip={fakeip}, block_aaaa={block_aaaa}):\n"
-                        f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+                        f"Translated sing-box TUN config emitted {len(nx)} NXDOMAIN DNS rules "
+                        f"(fakeip={fakeip}, block_aaaa={block_aaaa}, parallel={parallel_query})!"
                     )
-                checked += 1
-            finally:
-                cfg_path.unlink(missing_ok=True)
-    print(f"[OK] sing-box validated {checked} full v2rayN-translated TUN configs (RealIP/FakeIP x IPv6-ON/BlockAAAA, 0 NXDOMAIN) & {len(rule_sets)} .srs rule-sets")
+                with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as tf:
+                    json.dump(cfg, tf, ensure_ascii=False, indent=2)
+                    cfg_path = Path(tf.name)
+                try:
+                    res = subprocess.run(
+                        [str(singbox_bin), "check", "-c", str(cfg_path)],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    if res.returncode != 0:
+                        raise RuntimeError(
+                            f"sing-box check failed (fakeip={fakeip}, block_aaaa={block_aaaa}, parallel={parallel_query}):\n"
+                            f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+                        )
+                    checked += 1
+                finally:
+                    cfg_path.unlink(missing_ok=True)
+    print(
+        f"[OK] sing-box validated ALL {checked}/8 full v2rayN-translated TUN configs "
+        f"(RealIP/FakeIP x IPv6-ON/BlockAAAA x SerialDNS/ParallelDNS, 0 NXDOMAIN) & {len(rule_sets)} .srs rule-sets"
+    )
 
 
 def main() -> None:
@@ -483,6 +546,7 @@ def main() -> None:
     parser.add_argument("--skip-singbox", action="store_true")
     args = parser.parse_args()
 
+    check_adblock_cache_health()
     check_v2rayn_tun_dns_safety()
     test_xray(args.xray, args.asset_dir)
     if not args.skip_singbox:

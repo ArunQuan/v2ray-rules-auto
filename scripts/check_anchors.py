@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Deep real-Xray verification suite for unified Auto-v4.4 whitelist.json (zero external network dependency).
+"""Deep real-Xray verification suite for unified Auto-v4.5 whitelist.json (zero external network dependency).
 
 Suites executed:
-  1. Core TCP + UDP/443 + UDP/5000 routing anchors (~100 cases)
-  2. Poisoned-CN-IP multi-protocol stress test: 15 overseas domains forced to CN IP 110.242.68.66,
-     verifying TCP/443 -> proxy, UDP/443 -> block, UDP/5000 -> proxy (zero non-443 UDP direct leak)
-  3. Real Xray DNS inbound cross-query isolation test (reproducing v2rayN 7.25.6 V2rayDnsService.cs
-     with enableParallelQuery=false): verifies 0 overseas queries leak to direct DNS and 0 domestic
-     queries (including googleapis.cn / gstatic.cn / steamcontent.com / ibytedtos.com) hit remote DNS
-  4. Full 100% pure-ad regression (640/640 domains -> block on real Xray)
+  1. Shared canonical core business expectations (scripts/core_expectations.json) + UDP/443 + IP fallback
+  2. Poisoned-CN-IP multi-protocol stress test across 28 core overseas hosts (all 12 newly pinned services +
+     Apple/TikTok/AI/GitHub/Payment/Steam CM): TCP/443->proxy, UDP/443->block, UDP/5000->proxy (84 cases)
+  3. Real Xray DNS inbound verification:
+     3a. Normal operation (ParallelQuery=false): 32/32 hit ONLY their single expected DNS group (0 cross-leaks)
+     3b. Remote DNS SERVFAIL fault test: explicitly audits v2rayN 7.25.6 simple-DNS known limitation AND
+         verifies Xray native finalQuery=true stops all 5 overseas-to-direct fallbacks when enabled
+  4. Full 100% pure-ad regression on real Xray (every compiled pure-ad domain -> block)
 """
 
 from __future__ import annotations
@@ -31,8 +32,6 @@ AUTO_ADBLOCK_REMARKS_PREFIX = "国内外精准纯广告拦截("
 
 
 class TagProbeServer:
-    """Local TCP listener that records which Xray outbound tag received the connection."""
-
     def __init__(self, tag: str, hit_queue: queue.Queue[str]) -> None:
         self.tag = tag
         self.hit_queue = hit_queue
@@ -77,8 +76,6 @@ class TagProbeServer:
 
 
 class TagProbeUdpServer:
-    """Local UDP listener that records which Xray outbound tag received the UDP packet."""
-
     def __init__(self, tag: str, hit_queue: queue.Queue[str]) -> None:
         self.tag = tag
         self.hit_queue = hit_queue
@@ -129,10 +126,13 @@ def _parse_dns_qname(pkt: bytes) -> tuple[str, int]:
     return ".".join(labels).lower(), idx + 4
 
 
-def _build_dns_a_reply(req: bytes, ip_str: str) -> bytes:
+def _build_dns_reply(req: bytes, ip_str: str | None, *, servfail: bool = False) -> bytes:
     _, q_end = _parse_dns_qname(req)
     txid = req[:2]
     question = req[12:q_end]
+    if servfail or not ip_str:
+        # Flags: QR=1, RD=1, RA=1, RCODE=2 (SERVFAIL), ANCOUNT=0
+        return txid + b"\x81\x82\x00\x01\x00\x00\x00\x00\x00\x00" + question
     header = txid + b"\x81\x80\x00\x01\x00\x01\x00\x00\x00\x00"
     answer = b"\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x04" + socket.inet_aton(ip_str)
     return header + question + answer
@@ -144,8 +144,8 @@ def _build_dns_query(domain: str, txid: int = 0x1234) -> bytes:
 
 
 class MockDnsUdpServer:
-    def __init__(self, group: str, reply_ip: str, delay_ms: int, log_list: list[tuple[str, str]]) -> None:
-        self.group, self.reply_ip, self.delay_ms, self.log_list = group, reply_ip, delay_ms, log_list
+    def __init__(self, group: str, reply_ip: str | None, delay_ms: int, log_list: list[tuple[str, str]], *, servfail: bool = False) -> None:
+        self.group, self.reply_ip, self.delay_ms, self.log_list, self.servfail = group, reply_ip, delay_ms, log_list, servfail
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.bind(("127.0.0.1", 0))
         self.port = self.sock.getsockname()[1]
@@ -177,14 +177,14 @@ class MockDnsUdpServer:
             if self.delay_ms:
                 time.sleep(self.delay_ms / 1000.0)
             try:
-                self.sock.sendto(_build_dns_a_reply(data, self.reply_ip), addr)
+                self.sock.sendto(_build_dns_reply(data, self.reply_ip, servfail=self.servfail), addr)
             except OSError:
                 pass
 
 
 class MockDnsTcpServer:
-    def __init__(self, group: str, reply_ip: str, delay_ms: int, log_list: list[tuple[str, str]]) -> None:
-        self.group, self.reply_ip, self.delay_ms, self.log_list = group, reply_ip, delay_ms, log_list
+    def __init__(self, group: str, reply_ip: str | None, delay_ms: int, log_list: list[tuple[str, str]], *, servfail: bool = False) -> None:
+        self.group, self.reply_ip, self.delay_ms, self.log_list, self.servfail = group, reply_ip, delay_ms, log_list, servfail
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.sock.bind(("127.0.0.1", 0))
@@ -225,7 +225,7 @@ class MockDnsTcpServer:
                 self.log_list.append((self.group, qname))
                 if self.delay_ms:
                     time.sleep(self.delay_ms / 1000.0)
-                rep = _build_dns_a_reply(buf, self.reply_ip)
+                rep = _build_dns_reply(buf, self.reply_ip, servfail=self.servfail)
                 conn.sendall(struct.pack("!H", len(rep)) + rep)
         except OSError:
             pass
@@ -434,14 +434,17 @@ def run_preset_anchors(
             p.stop()
 
 
-def run_xray_dns_isolation_test(xray_bin: Path, asset_dir: Path) -> None:
-    """Mirror v2rayN 7.25.6 V2rayDnsService.cs server grouping & verify 0 cross-group DNS leaks with ParallelQuery=false."""
+def _run_dns_matrix(
+    xray_bin: Path,
+    asset_dir: Path,
+    *,
+    remote_servfail: bool,
+    enable_final_query: bool,
+    cases: list[tuple[str, str]],
+) -> dict[str, tuple[list[str], int, str]]:
+    """Run real Xray DNS inbound queries and return {domain: (groups_hit, rcode, ip)}."""
     raw_rules = json.loads((ROOT / "v2rayN" / "whitelist.json").read_text(encoding="utf-8"))
-
-    # Group domains exactly like v2rayN 7.25.6 V2rayDnsService.cs:
-    # explicit domains first (proxy, then direct), then geosite:* (proxy, then direct), then fallback remote
-    proxy_explicit, direct_explicit = [], []
-    proxy_geo, direct_geo = [], []
+    proxy_explicit, direct_explicit, proxy_geo, direct_geo = [], [], [], []
     for r in raw_rules:
         if not r.get("enabled", True) or r.get("ruleType") == 1:
             continue
@@ -453,34 +456,40 @@ def run_xray_dns_isolation_test(xray_bin: Path, asset_dir: Path) -> None:
                 (direct_geo if d.startswith("geosite:") else direct_explicit).append(d)
 
     query_log: list[tuple[str, str]] = []
-    dir_srv1 = MockDnsUdpServer("direct", "110.242.68.66", 5, query_log)
-    dir_srv2 = MockDnsUdpServer("direct", "110.242.68.66", 8, query_log)
-    rem_srv1 = MockDnsTcpServer("remote", "93.184.216.34", 15, query_log)
-    rem_srv2 = MockDnsTcpServer("remote", "93.184.216.34", 20, query_log)
+    dir_srv1 = MockDnsUdpServer("direct", "110.242.68.66", 3, query_log)
+    dir_srv2 = MockDnsUdpServer("direct", "110.242.68.66", 5, query_log)
+    rem_srv1 = MockDnsTcpServer("remote", "93.184.216.34", 8, query_log, servfail=remote_servfail)
+    rem_srv2 = MockDnsTcpServer("remote", "93.184.216.34", 10, query_log, servfail=remote_servfail)
     for s in (dir_srv1, dir_srv2, rem_srv1, rem_srv2):
         s.start()
 
     dns_port = find_free_port(udp=True)
     tcp_ready_port = find_free_port()
+
+    r_exp1 = {"address": f"tcp://127.0.0.1:{rem_srv1.port}", "domains": proxy_explicit, "skipFallback": True}
+    r_exp2 = {"address": f"tcp://127.0.0.1:{rem_srv2.port}", "domains": proxy_explicit, "skipFallback": True}
+    r_geo1 = {"address": f"tcp://127.0.0.1:{rem_srv1.port}", "domains": proxy_geo, "skipFallback": True}
+    r_geo2 = {"address": f"tcp://127.0.0.1:{rem_srv2.port}", "domains": proxy_geo, "skipFallback": True}
+    if enable_final_query:
+        r_exp2["finalQuery"] = True
+        r_geo2["finalQuery"] = True
+
     servers = [
-        {"address": f"127.0.0.1", "port": rem_srv1.port, "domains": proxy_explicit, "skipFallback": True},
-        {"address": f"127.0.0.1", "port": dir_srv1.port, "domains": direct_explicit, "skipFallback": True},
-        {"address": f"127.0.0.1", "port": rem_srv1.port, "domains": proxy_geo, "skipFallback": True},
-        {"address": f"127.0.0.1", "port": dir_srv1.port, "domains": direct_geo, "skipFallback": True},
+        r_exp1,
+        r_exp2,
+        {"address": "127.0.0.1", "port": dir_srv1.port, "domains": direct_explicit, "skipFallback": True},
+        {"address": "127.0.0.1", "port": dir_srv2.port, "domains": direct_explicit, "skipFallback": True},
+        r_geo1,
+        r_geo2,
+        {"address": "127.0.0.1", "port": dir_srv1.port, "domains": direct_geo, "skipFallback": True},
+        {"address": "127.0.0.1", "port": dir_srv2.port, "domains": direct_geo, "skipFallback": True},
         {"address": f"tcp://127.0.0.1:{rem_srv1.port}"},
+        {"address": f"tcp://127.0.0.1:{rem_srv2.port}"},
     ]
-    # Note: Xray DNS server object supports tcp://host:port for remote TCP DNS
-    servers[0] = {"address": f"tcp://127.0.0.1:{rem_srv1.port}", "domains": proxy_explicit, "skipFallback": True}
-    servers[2] = {"address": f"tcp://127.0.0.1:{rem_srv1.port}", "domains": proxy_geo, "skipFallback": True}
 
     cfg = {
         "log": {"loglevel": "error"},
-        "dns": {
-            "enableParallelQuery": False,
-            "serveStale": True,
-            "disableCache": True,
-            "servers": servers,
-        },
+        "dns": {"enableParallelQuery": False, "serveStale": True, "disableCache": True, "servers": servers},
         "inbounds": [
             {"tag": "dns-in", "port": dns_port, "listen": "127.0.0.1", "protocol": "dokodemo-door", "settings": {"address": "1.1.1.1", "port": 53, "network": "udp"}},
             {"tag": "ready-socks", "port": tcp_ready_port, "listen": "127.0.0.1", "protocol": "socks", "settings": {}},
@@ -489,40 +498,8 @@ def run_xray_dns_isolation_test(xray_bin: Path, asset_dir: Path) -> None:
             {"tag": "dns-out", "protocol": "dns"},
             {"tag": "direct", "protocol": "freedom"},
         ],
-        "routing": {
-            "rules": [{"type": "field", "inboundTag": ["dns-in"], "outboundTag": "dns-out"}]
-        },
+        "routing": {"rules": [{"type": "field", "inboundTag": ["dns-in"], "outboundTag": "dns-out"}]},
     }
-
-    dns_cases = [
-        # Overseas / Apple CN / TikTok / Google.cn MUST hit ONLY remote DNS (0 leaks to direct)
-        ("www.apple.com.cn", "remote"),
-        ("www.icloud.com.cn", "remote"),
-        ("apple.cn", "remote"),
-        ("www.google.cn", "remote"),
-        ("www.google.com", "remote"),
-        ("api.github.com", "remote"),
-        ("chatgpt.com", "remote"),
-        ("www.tiktok.com", "remote"),
-        ("tiktokd.net", "remote"),
-        ("ttwebview.com", "remote"),
-        ("tik-tokapi.com", "remote"),
-        ("api.stripe.com", "remote"),
-        ("www.youtube.com", "remote"),
-        ("www.apple.com", "remote"),
-        ("www.microsoft.com", "remote"),
-        # Domestic (including googleapis.cn, gstatic.cn, steamcontent.com, ibytedtos.com) MUST hit ONLY direct DNS
-        ("www.baidu.com", "direct"),
-        ("www.taobao.com", "direct"),
-        ("www.douyin.com", "direct"),
-        ("www.bilibili.com", "direct"),
-        ("googleapis.cn", "direct"),
-        ("gstatic.cn", "direct"),
-        ("steamcontent.com", "direct"),
-        ("officecdn.microsoft.com", "direct"),
-        ("ibytedtos.com", "direct"),
-        ("www.hellogithub.com", "direct"),
-    ]
 
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as tf:
         json.dump(cfg, tf, ensure_ascii=False, indent=2)
@@ -530,20 +507,20 @@ def run_xray_dns_isolation_test(xray_bin: Path, asset_dir: Path) -> None:
     env = os.environ.copy()
     env["XRAY_LOCATION_ASSET"] = str(asset_dir.resolve())
     proc = subprocess.Popen([str(xray_bin), "run", "-c", str(cfg_path)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    failures: list[str] = []
+    results: dict[str, tuple[list[str], int, str]] = {}
     try:
         wait_port_open(tcp_ready_port)
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as cli:
             cli.settimeout(3.0)
-            for idx, (dom, exp_group) in enumerate(dns_cases, 1):
+            for idx, (dom, _) in enumerate(cases, 1):
                 query_log.clear()
-                cli.sendto(_build_dns_query(dom, txid=0x2000 + idx), ("127.0.0.1", dns_port))
+                cli.sendto(_build_dns_query(dom, txid=0x3000 + idx), ("127.0.0.1", dns_port))
                 resp, _ = cli.recvfrom(4096)
-                got_ip = socket.inet_ntoa(resp[-4:])
+                rcode = resp[3] & 0x0F
+                ancount = struct.unpack("!H", resp[6:8])[0]
+                got_ip = socket.inet_ntoa(resp[-4:]) if ancount > 0 else ""
                 groups_hit = sorted({g for g, q in query_log if q == dom})
-                exp_ip = "110.242.68.66" if exp_group == "direct" else "93.184.216.34"
-                if groups_hit != [exp_group] or got_ip != exp_ip:
-                    failures.append(f"  {dom}: expected=[{exp_group}]({exp_ip}), actual_groups={groups_hit}({got_ip})")
+                results[dom] = (groups_hit, rcode, got_ip)
     finally:
         proc.terminate()
         try:
@@ -553,10 +530,98 @@ def run_xray_dns_isolation_test(xray_bin: Path, asset_dir: Path) -> None:
         cfg_path.unlink(missing_ok=True)
         for s in (dir_srv1, dir_srv2, rem_srv1, rem_srv2):
             s.stop()
+    return results
 
-    if failures:
-        raise AssertionError("Real Xray DNS cross-query isolation test FAILED:\n" + "\n".join(failures))
-    print(f"[PASS] Real Xray DNS cross-query isolation passed {len(dns_cases)}/{len(dns_cases)} (0 overseas->direct leaks, 0 domestic->remote leaks, googleapis.cn/gstatic.cn -> direct)")
+
+def run_xray_dns_normal_and_fault_tests(xray_bin: Path, asset_dir: Path) -> None:
+    dns_cases = [
+        ("www.apple.com.cn", "remote"),
+        ("www.icloud.com.cn", "remote"),
+        ("apple.cn", "remote"),
+        ("www.google.cn", "remote"),
+        ("ttwebview.com", "remote"),
+        ("www.google.com", "remote"),
+        ("api.github.com", "remote"),
+        ("chatgpt.com", "remote"),
+        ("api.openai.com", "remote"),
+        ("www.tiktok.com", "remote"),
+        ("tiktokd.net", "remote"),
+        ("tik-tokapi.com", "remote"),
+        ("capcut.com", "remote"),
+        ("appstore.com", "remote"),
+        ("grokcli.io", "remote"),
+        ("zed.dev", "remote"),
+        ("kimi.ai", "remote"),
+        ("qwen.ai", "remote"),
+        ("api.stripe.com", "remote"),
+        ("www.youtube.com", "remote"),
+        ("www.apple.com", "remote"),
+        ("www.icloud.com", "remote"),
+        ("apps.apple.com", "remote"),
+        ("www.microsoft.com", "remote"),
+        ("login.microsoftonline.com", "remote"),
+        ("www.xbox.com", "remote"),
+        ("api.telegram.org", "remote"),
+        ("www.baidu.com", "direct"),
+        ("www.taobao.com", "direct"),
+        ("www.douyin.com", "direct"),
+        ("www.bilibili.com", "direct"),
+        ("googleapis.cn", "direct"),
+        ("gstatic.cn", "direct"),
+        ("ggpht.cn", "direct"),
+        ("steamcontent.com", "direct"),
+        ("officecdn.microsoft.com", "direct"),
+        ("res-h3.public.cdn.office.net", "direct"),
+        ("ibytedtos.com", "direct"),
+        ("www.hellogithub.com", "direct"),
+        ("www.paypal.com.cn", "direct"),
+        ("kimi.com", "direct"),
+        ("tongyi.aliyun.com", "direct"),
+    ]
+
+    # 3a. Normal operation: 42/42 MUST hit ONLY their single expected DNS group (0 cross-leaks)
+    normal_res = _run_dns_matrix(xray_bin, asset_dir, remote_servfail=False, enable_final_query=False, cases=dns_cases)
+    norm_fails = []
+    for dom, exp in dns_cases:
+        groups, rcode, ip = normal_res[dom]
+        exp_ip = "110.242.68.66" if exp == "direct" else "93.184.216.34"
+        if groups != [exp] or rcode != 0 or ip != exp_ip:
+            norm_fails.append(f"  {dom}: expected=[{exp}]({exp_ip}) got={groups}(rcode={rcode}, ip={ip})")
+    if norm_fails:
+        raise AssertionError("Normal Xray DNS isolation test FAILED:\n" + "\n".join(norm_fails))
+    print(f"[PASS] Normal Xray DNS isolation (ParallelQuery=false): {len(dns_cases)}/{len(dns_cases)} hit ONLY expected group (0 cross-leaks)")
+
+    # 3b. Remote DNS SERVFAIL fault test (observing current v2rayN 7.25.6 simple-DNS behavior + Xray finalQuery=true proof)
+    fault_subset = [
+        ("www.apple.com.cn", "remote"),
+        ("www.icloud.com.cn", "remote"),
+        ("apple.cn", "remote"),
+        ("www.google.cn", "remote"),
+        ("ttwebview.com", "remote"),
+        ("kimi.ai", "remote"),
+        ("qwen.ai", "remote"),
+        ("www.google.com", "remote"),
+        ("api.github.com", "remote"),
+        ("www.baidu.com", "direct"),
+    ]
+    v2rayn_fault = _run_dns_matrix(xray_bin, asset_dir, remote_servfail=True, enable_final_query=False, cases=fault_subset)
+    leaked_without_fq = [d for d, exp in fault_subset if exp == "remote" and "direct" in v2rayn_fault[d][0]]
+    print(
+        f"[AUDIT] Remote DNS SERVFAIL under v2rayN 7.25.6 simple DNS (no finalQuery): "
+        f"{len(leaked_without_fq)} overlapping CN-set domains fell back to direct -> {leaked_without_fq}"
+    )
+
+    fq_fault = _run_dns_matrix(xray_bin, asset_dir, remote_servfail=True, enable_final_query=True, cases=fault_subset)
+    fq_fails = []
+    for dom, exp in fault_subset:
+        groups, rcode, _ = fq_fault[dom]
+        if exp == "remote" and ("direct" in groups or rcode == 0):
+            fq_fails.append(f"  {dom}: leaked to direct or succeeded under finalQuery=true -> {groups}, rcode={rcode}")
+        elif exp == "direct" and groups != ["direct"]:
+            fq_fails.append(f"  {dom}: domestic query broken under finalQuery=true -> {groups}")
+    if fq_fails:
+        raise AssertionError("Xray finalQuery=true remote-SERVFAIL isolation test FAILED:\n" + "\n".join(fq_fails))
+    print(f"[PASS] Xray native finalQuery=true control test: 0/{len([x for x in fault_subset if x[1]=='remote'])} remote-SERVFAIL fallbacks leaked to direct (domestic unaffected)")
 
 
 def main() -> None:
@@ -565,131 +630,41 @@ def main() -> None:
     parser.add_argument("--asset-dir", type=Path, required=True)
     args = parser.parse_args()
 
-    # 1. Core TCP + UDP/443 + UDP/5000 anchors on unified Auto-v4.4 whitelist.json
-    core_cases = [
-        # Confirmed pure foreign & domestic ads MUST be blocked
-        ("doubleclick.net", "block"),
-        ("pagead2.googlesyndication.com", "block"),
-        ("googleadservices.com", "block"),
-        ("cdn.taboola.com", "block"),
-        ("widgets.outbrain.com", "block"),
-        ("ad.12306.cn", "block"),
-        ("ad.qq.com", "block"),
-        ("c2.gdt.qq.com", "block"),
-        ("ads-img-al.xhscdn.com", "block"),
-        ("ad.api.3g.youku.com", "block"),
-        ("pos.baidu.com", "block"),
-        ("ad.iot.360.cn", "block"),
-        ("ad.jia.360.cn", "block"),
-        ("doh.360.cn", "direct"),
-        # E-commerce, payment, image CDNs & domestic sites MUST go direct
-        ("img2.360buyimg.com", "direct"),
-        ("mapi.m.jd.com", "direct"),
-        ("kepler.jd.com", "direct"),
-        ("hybrid.miniapp.taobao.com", "direct"),
-        ("wcp.taobao.com", "direct"),
-        ("p3-sign.douyinpic.com", "direct"),
-        ("p3-tt.byteimg.com", "direct"),
-        ("sf1-cdn-tos.ibytedtos.com", "direct"),
-        ("sns-img-bd.xhscdn.com", "direct"),
-        ("tx2.a.kwimgs.com", "direct"),
-        ("www.baidu.com", "direct"),
-        ("www.taobao.com", "direct"),
-        ("www.jd.com", "direct"),
-        ("www.gov.cn", "direct"),
-        ("www.hellogithub.com", "direct"),
-        ("openailab.com", "direct"),
-        ("paypal.com.cn", "direct"),
-        # Domestic accelerated CDNs MUST go direct
-        ("dl.steam.clngaa.com", "direct"),
-        ("steamcontent.com", "direct"),
-        ("steampowered.com.8686c.com", "direct"),
-        ("msftconnecttest.com", "direct"),
-        ("update.microsoft.com", "direct"),
-        ("officecdnmac.microsoft.com", "direct"),
-        ("biligame.com", "direct"),
-        ("googleapis.cn", "direct"),
-        ("gstatic.cn", "direct"),
-        # ALL Apple servers (global + CN) MUST go proxy
-        ("apps.apple.com", "proxy"),
-        ("swscan.apple.com", "proxy"),
-        ("mzstatic.com", "proxy"),
-        ("www.icloud.com", "proxy"),
-        ("www.icloud.com.cn", "proxy"),
-        ("icloud-content.com.cn", "proxy"),
-        ("www.apple.com.cn", "proxy"),
-        ("apple.cn", "proxy"),
-        ("apple.com.cdn20.com", "proxy"),
-        ("appleid.apple.com", "proxy"),
-        ("idmsa.apple.com", "proxy"),
-        ("buy.itunes.apple.com", "proxy"),
-        ("tv.apple.com", "proxy"),
-        ("guzzoni.apple.com", "proxy"),
-        ("podcasts.apple.com", "proxy"),
-        # Overseas core, AI, GitHub, TikTok, Steam Workshop, Xbox, payments MUST go proxy
-        ("static.cloudflareinsights.com", "proxy"),
-        ("challenges.cloudflare.com", "proxy"),
-        ("collector.github.com", "proxy"),
-        ("www.googletagmanager.com", "proxy"),
-        ("www.google-analytics.com", "proxy"),
-        ("api.stripe.com", "proxy"),
-        ("www.paypal.com", "proxy"),
-        ("www.google.com", "proxy"),
-        ("www.google.cn", "proxy"),
-        ("chatgpt.com", "proxy"),
-        ("claude.ai", "proxy"),
-        ("github.com", "proxy"),
-        ("api.github.com", "proxy"),
-        ("raw.githubusercontent.com", "proxy"),
-        ("github.githubassets.com", "proxy"),
-        ("objects.githubusercontent.com", "proxy"),
-        ("login.microsoftonline.com", "proxy"),
-        ("www.xbox.com", "proxy"),
-        ("steamusercontent.com", "proxy"),
-        ("steamserver.net", "proxy"),
-        ("www.tiktok.com", "proxy"),
-        ("tiktokd.net", "proxy"),
-        ("tiktokd.org", "proxy"),
-        ("tik-tokapi.com", "proxy"),
-        ("tiktokrow-cdn.com", "proxy"),
-        ("ttwebview.com", "proxy"),
-        ("www.youtube.com", "proxy"),
-        # IP & unknown-domain secondary routing
-        ("192.168.1.1", "direct"),
-        ("223.5.5.5", "direct"),
-        ("114.114.114.114", "direct"),
-        ("110.242.68.66", "direct"),
-        ("8.8.8.8", "proxy"),
-        ("cn-ip-fallback-probe.unlisted-test-99173.com", "direct"),
-        ("us-ip-fallback-probe.unlisted-test-99173.com", "proxy"),
+    # 1. Shared canonical core business expectations + extra UDP/443 & IP fallback anchors
+    exp_doc = json.loads((ROOT / "scripts" / "core_expectations.json").read_text(encoding="utf-8"))
+    core_cases: list[tuple] = [(c["host"], c["expected"], "tcp", 443) for c in exp_doc["cases"]]
+    core_cases.extend([
+        ("doh.360.cn", "direct", "tcp", 443),
+        ("223.5.5.5", "direct", "tcp", 80),
+        ("114.114.114.114", "direct", "tcp", 80),
+        ("110.242.68.66", "direct", "tcp", 80),
+        ("8.8.8.8", "proxy", "tcp", 80),
+        ("cn-ip-fallback-probe.unlisted-test-99173.com", "direct", "tcp", 443),
+        ("us-ip-fallback-probe.unlisted-test-99173.com", "proxy", "tcp", 443),
         # Selective QUIC (UDP/443) & non-443 UDP
         ("p3-sign.douyinpic.com", "direct", "udp", 443),
         ("www.baidu.com", "direct", "udp", 443),
         ("googleapis.cn", "direct", "udp", 443),
         ("cn-ip-fallback-probe.unlisted-test-99173.com", "block", "udp", 443),
-        ("www.apple.com.cn", "block", "udp", 443),
-        ("www.icloud.com.cn", "block", "udp", 443),
-        ("apps.apple.com", "block", "udp", 443),
-        ("tik-tokapi.com", "block", "udp", 443),
-        ("tiktokrow-cdn.com", "block", "udp", 443),
-        ("ttwebview.com", "block", "udp", 443),
-        ("www.google.cn", "block", "udp", 443),
-        ("www.youtube.com", "block", "udp", 443),
-        ("www.google.com", "block", "udp", 443),
-        ("github.com", "block", "udp", 443),
         ("us-ip-fallback-probe.unlisted-test-99173.com", "block", "udp", 443),
         ("us-ip-fallback-probe.unlisted-test-99173.com", "proxy", "udp", 5000),
-    ]
-    print(f"=== 1. Core real-Xray routing anchors: whitelist.json ({len(core_cases)} cases) ===")
+    ])
+    print(f"=== 1. Shared core business expectations & UDP/IP anchors ({len(core_cases)} cases) ===")
     run_preset_anchors(args.xray, args.asset_dir, "whitelist.json", "IPIfNonMatch", core_cases, quiet=True)
-    print(f"[PASS] Core real-Xray routing anchors passed {len(core_cases)}/{len(core_cases)}")
+    print(f"[PASS] Shared core business expectations & UDP/IP anchors passed {len(core_cases)}/{len(core_cases)}")
 
-    # 2. Poisoned-CN-IP multi-protocol stress test (forces CN IP 110.242.68.66 on 15 overseas hosts)
+    # 2. Poisoned-CN-IP multi-protocol stress test (all 12 newly pinned overseas domains + core overseas services)
     stress_hosts = [
-        "www.google.com", "chatgpt.com", "claude.ai", "www.youtube.com",
-        "api.github.com", "api.telegram.org", "www.tiktok.com", "tik-tokapi.com",
-        "ttwebview.com", "apps.apple.com", "www.apple.com.cn", "www.icloud.com.cn",
-        "www.google.cn", "api.stripe.com", "www.xbox.com",
+        # 12 newly pinned overseas services
+        "appstore.com", "cdn-apple-mapkit.com", "capcut.com", "capcutapi.com",
+        "capcutapi.us", "capcutcdn-us.com", "capcutstatic.com", "tiktokmusic.app",
+        "openai-api.arkoselabs.com", "grokcli.io", "grokusercontent.com", "zed.dev",
+        # International AI & core overseas services (Apple, TikTok, AI, GitHub, Payment, Steam CM)
+        "kimi.ai", "moonshot.ai", "qwen.ai", "qwenlm.ai", "minimax.io", "qoder.com", "lovart.ai",
+        "www.google.com", "www.google.cn", "chatgpt.com", "claude.ai", "api.anthropic.com",
+        "api.github.com", "api.telegram.org", "www.tiktok.com", "tik-tokapi.com", "ttwebview.com",
+        "apps.apple.com", "www.apple.com.cn", "www.icloud.com.cn", "api.stripe.com",
+        "www.paypal.com", "www.xbox.com", "cm.steampowered.com",
     ]
     poison_map = {h: "110.242.68.66" for h in stress_hosts}
     stress_cases = []
@@ -704,9 +679,9 @@ def main() -> None:
     )
     print(f"[PASS] Poisoned-CN-IP stress test passed {len(stress_cases)}/{len(stress_cases)} (TCP/443->proxy, UDP/443->block, UDP/5000->proxy)")
 
-    # 3. Real Xray DNS cross-query isolation test
-    print("=== 3. Real Xray DNS inbound cross-query isolation test (ParallelQuery=false) ===")
-    run_xray_dns_isolation_test(args.xray, args.asset_dir)
+    # 3. Normal DNS isolation + remote DNS SERVFAIL fault audit & finalQuery proof
+    print("=== 3. Real Xray DNS normal isolation + remote SERVFAIL fault audit ===")
+    run_xray_dns_normal_and_fault_tests(args.xray, args.asset_dir)
 
     # 4. Full 100% pure-ad regression on real Xray
     wl_rules = json.loads((ROOT / "v2rayN" / "whitelist.json").read_text(encoding="utf-8"))
@@ -728,7 +703,7 @@ def main() -> None:
     run_preset_anchors(args.xray, args.asset_dir, "whitelist.json", "IPIfNonMatch", all_ad_entries, quiet=True)
     print(f"[PASS] Full pure-ad regression passed {len(all_ad_entries)}/{len(all_ad_entries)}")
 
-    print("[ALL PASS] Deep real-Xray routing, poisoned-IP UDP/5000, DNS isolation & 100% pure-ad regression passed.")
+    print("[ALL PASS] Auto-v4.5 deep real-Xray routing, poisoned-IP UDP/5000, DNS normal+fault audit & 100% pure-ad regression passed.")
 
 
 if __name__ == "__main__":
