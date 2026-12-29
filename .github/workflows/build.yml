@@ -48,7 +48,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Generate routing presets
+      - name: Generate Policy v1.0 routing preset
         run: |
           python3 scripts/build_routing.py
           for f in v2rayN/*.json; do
@@ -70,14 +70,22 @@ jobs:
           echo "UPSTREAM_TAG=$UPSTREAM_TAG" >> "$GITHUB_ENV"
           echo "Upstream tag: $UPSTREAM_TAG"
 
-      - name: Download and verify upstream dat files
+      - name: Download, verify upstream dat & build Policy v1.0 strict geosite categories
         run: |
-          mkdir -p ./publish
+          mkdir -p ./publish ./tmp
           BASE="https://github.com/Loyalsoldier/v2ray-rules-dat/releases/download/${UPSTREAM_TAG}"
           curl --fail --retry 3 -sSL "${BASE}/geoip.dat" -o ./publish/geoip.dat
           curl --fail --retry 3 -sSL "${BASE}/geoip.dat.sha256sum" -o ./publish/geoip.dat.sha256sum
           curl --fail --retry 3 -sSL "${BASE}/geosite.dat" -o ./publish/geosite.dat
           curl --fail --retry 3 -sSL "${BASE}/geosite.dat.sha256sum" -o ./publish/geosite.dat.sha256sum
+          (cd ./publish && sha256sum -c geoip.dat.sha256sum && sha256sum -c geosite.dat.sha256sum)
+          UPSTREAM_GEOSITE_SHA=$(awk '{print $1}' ./publish/geosite.dat.sha256sum)
+          echo "UPSTREAM_GEOSITE_SHA=$UPSTREAM_GEOSITE_SHA" >> "$GITHUB_ENV"
+          python3 scripts/build_strict_geosite.py \
+            --in ./publish/geosite.dat \
+            --out ./publish/geosite.dat \
+            --write-sha256 ./publish/geosite.dat.sha256sum \
+            --write-stats ./tmp/strict-geosite-stats.json
           (cd ./publish && sha256sum -c geoip.dat.sha256sum && sha256sum -c geosite.dat.sha256sum)
 
       - name: Check if update is needed
@@ -106,11 +114,11 @@ jobs:
           OLD_GEOIP=$(python3 -c "import json; print(json.load(open('./prev/manifest.json')).get('geoip_sha256', ''))")
           OLD_GEOSITE=$(python3 -c "import json; print(json.load(open('./prev/manifest.json')).get('geosite_sha256', ''))")
           if [ "$NEW_GEOIP" = "$OLD_GEOIP" ] && [ "$NEW_GEOSITE" = "$OLD_GEOSITE" ]; then
-            echo "Upstream geoip/geosite unchanged; skipping Release/SRS rebuild."
+            echo "geoip & strict geosite unchanged; skipping Release/SRS rebuild."
             echo "SKIP_PUBLISH=true" >> "$GITHUB_ENV"
             echo "skip_publish=true" >> "$GITHUB_OUTPUT"
           else
-            echo "Upstream changed; proceeding with build."
+            echo "geoip or strict geosite changed; proceeding with build."
             echo "SKIP_PUBLISH=false" >> "$GITHUB_ENV"
             echo "skip_publish=false" >> "$GITHUB_OUTPUT"
           fi
@@ -138,8 +146,8 @@ jobs:
           ./geodat2srs/geodat2srs geoip -i ./publish/geoip.dat -o ./tmp/sing-box/rule-set-geoip/ --prefix "geoip-"
           ./geodat2srs/geodat2srs geosite -i ./publish/geosite.dat -o ./tmp/sing-box/rule-set-geosite/ --prefix "geosite-"
           test -f ./tmp/sing-box/rule-set-geoip/geoip-cn.srs
-          test -f ./tmp/sing-box/rule-set-geosite/geosite-cn.srs
-          test -f './tmp/sing-box/rule-set-geosite/geosite-geolocation-!cn.srs'
+          test -f ./tmp/sing-box/rule-set-geosite/geosite-cn-strict.srs
+          test -f ./tmp/sing-box/rule-set-geosite/geosite-overseas-strict.srs
 
       - name: Guard against upstream shrinkage
         if: env.SKIP_PUBLISH != 'true'
@@ -151,7 +159,7 @@ jobs:
             --threshold "${SHRINK_THRESHOLD}" \
             --write-metrics ./tmp/metrics.json
 
-      - name: Validate with real Xray & sing-box cores + live routing anchors
+      - name: Validate with real Xray & sing-box cores + dual-core zero-leak DNS fault matrix
         if: env.SKIP_PUBLISH != 'true' || env.ROUTING_CHANGED == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -172,35 +180,41 @@ jobs:
 
           SRS_CHECK_DIR="./tmp/sing-box"
           if [ "${SKIP_PUBLISH}" = "true" ]; then
-            echo "Geo files unchanged but routing JSON changed: fetching published .srs from release branch for full sing-box 8-matrix validation."
+            echo "Geo files unchanged but routing JSON changed: fetching published .srs from release branch for full sing-box validation."
             mkdir -p ./tmp/prev-srs
             git fetch --depth 1 origin release
             git archive origin/release sing-box | tar -x -C ./tmp/prev-srs
             SRS_CHECK_DIR="./tmp/prev-srs/sing-box"
           fi
           python3 scripts/verify_cores.py --xray ./tools/xray --singbox ./tools/sing-box --asset-dir ./publish --srs-dir "${SRS_CHECK_DIR}"
-          python3 scripts/check_anchors.py --xray ./tools/xray --asset-dir ./publish
+          python3 scripts/check_anchors.py --xray ./tools/xray --singbox ./tools/sing-box --asset-dir ./publish --srs-dir "${SRS_CHECK_DIR}"
 
       - name: Write manifest.json
         if: env.SKIP_PUBLISH != 'true'
         run: |
           python3 - <<'PYEOF'
-          import json, os
+          import hashlib, json, os
           from datetime import datetime, timezone
           from pathlib import Path
 
           publish = Path("./publish")
           srs = Path("./tmp/sing-box")
           metrics = json.loads(Path("./tmp/metrics.json").read_text(encoding="utf-8"))
+          strict_stats = json.loads(Path("./tmp/strict-geosite-stats.json").read_text(encoding="utf-8"))
+          policy_sha = hashlib.sha256(Path("./scripts/policy.json").read_bytes()).hexdigest()
           geoip_sha = (publish / "geoip.dat.sha256sum").read_text(encoding="utf-8").split()[0]
           geosite_sha = (publish / "geosite.dat.sha256sum").read_text(encoding="utf-8").split()[0]
           manifest = {
               "built_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "policy_version": strict_stats["policy_version"],
+              "policy_sha256": policy_sha,
               "upstream_tag": os.environ["UPSTREAM_TAG"],
+              "upstream_geosite_sha256": os.environ["UPSTREAM_GEOSITE_SHA"],
               "geoip_sha256": geoip_sha,
               "geosite_sha256": geosite_sha,
               "srs_geoip_count": metrics["srs_geoip_count"],
               "srs_geosite_count": metrics["srs_geosite_count"],
+              "strict_geosite": strict_stats,
               "metrics": metrics,
           }
           text = json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
@@ -220,7 +234,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add .
-          git commit -m "chore: update sing-box srs from Loyalsoldier ${UPSTREAM_TAG}"
+          git commit -m "chore: update Policy v1.0 sing-box srs from Loyalsoldier ${UPSTREAM_TAG}"
           git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
           git push --force origin release
 
@@ -231,7 +245,7 @@ jobs:
           cp -r ./tmp/sing-box ./pages_work/sing-box
           cp ./tmp/manifest.json ./pages_work/manifest.json
           touch ./pages_work/.nojekyll
-          printf '<!doctype html><meta charset="utf-8"><title>v2ray-rules-auto</title><p>sing-box .srs rulesets are hosted here. See <a href="manifest.json">manifest.json</a>.</p>\n' > ./pages_work/index.html
+          printf '<!doctype html><meta charset="utf-8"><title>v2ray-rules-auto</title><p>Policy v1.0 sing-box .srs rulesets are hosted here. See <a href="manifest.json">manifest.json</a>.</p>\n' > ./pages_work/index.html
 
       - name: Upload GitHub Pages artifact
         if: env.SKIP_PUBLISH != 'true'
@@ -251,7 +265,7 @@ jobs:
             ./publish/geosite.dat.sha256sum \
             ./publish/manifest.json \
             --title "${RELEASE_NAME}" \
-            --notes "Auto-synced from Loyalsoldier/v2ray-rules-dat (${UPSTREAM_TAG}); verified with shrinkage guard + real Xray/sing-box cores + live routing anchor assertions."
+            --notes "Policy v1.0 (Auto-v5.0): Loyalsoldier ${UPSTREAM_TAG} + disjoint CN-STRICT/OVERSEAS-STRICT; verified with real Xray ${XRAY_VERSION} & sing-box ${SINGBOX_VERSION} dual-core zero-leak DNS fault matrix."
 
       - name: Prune old releases (keep latest 10)
         if: env.SKIP_PUBLISH != 'true'
@@ -271,7 +285,7 @@ jobs:
           git add v2rayN/
           if [ -d upstream ]; then git add upstream/; fi
           if ! git diff --cached --quiet; then
-            git commit -m "chore: regenerate v2rayN routing presets [skip ci]"
+            git commit -m "chore: regenerate v2rayN routing preset [skip ci]"
             git push origin main
           fi
 

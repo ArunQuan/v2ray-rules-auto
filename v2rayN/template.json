@@ -1,11 +1,12 @@
 {
+  "policyVersion": "1.0",
   "routingItems": [
     {
-      "domainStrategy": "IPIfNonMatch",
+      "domainStrategy": "AsIs",
       "finalOutboundTag": "proxy",
-      "remarks": "智能分流（国内外精准去广告·极速）",
+      "remarks": "智能分流（严格海外优先·Steam国内下载例外·精准去广告）",
       "url": "https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/v2rayN/whitelist.json"
     }
   ],
-  "version": "Auto-v4.6"
+  "version": "Auto-v5.0"
 }

@@ -1,15 +1,23 @@
 #!/usr/bin/env python3
-"""Generate ultra-low-latency v2rayN routing preset (Auto-v4.6 Unified).
+"""Generate unified Policy v1.0 v2rayN routing preset (Auto-v5.0).
 
-Design goals:
-  1. Ultra-low latency for web browsing & checkout/ordering:
-     - Drops the bloated 2.07 MB geosite:category-ads-all (high false positives on analytics/checkout).
-     - Marks all domain-based block rules with `ruleType: 1` (ERuleType.Routing) so v2rayN's
-       sing-box TUN never emits DNS NXDOMAIN (eliminating Windows 11.2s multi-NIC DNS fallback stalls).
-     - Preserves domestic HTTP/3 (UDP/443 QUIC) while blocking overseas UDP/443 for stable TCP.
-  2. Strict domestic + foreign pure-ad blocking with zero ordering/payment/CDN false positives:
-     - Compiles AWAvenue Only.Ads (pure ads only, no telemetry/analytics) + verified foreign ad networks,
-       filtered through a strict e-commerce / payment / captcha / image-CDN allowlist.
+Architecture (Policy v1.0 — 2026-12-29):
+  - Single source of truth: scripts/policy.json (byte-identical with shadowrocket-rules-auto).
+  - Exact layer priority:
+      1. Custom overrides (custom-block / custom-direct / custom-proxy; conflict-checked, aborts on contradiction)
+      2. Local LAN devices (geosite:private + CN public DNS hostnames) & BitTorrent protocol exception
+      3. Strict domestic + foreign pure-ad block (ruleType=1, zero DNS NXDOMAIN, 0 e-commerce/core-app false positives)
+      4. Steam China Mainland game content/patch download nodes ONLY (12 verified exact full: hostnames, direct + CN DNS)
+      5. Four fixed overseas sites + Apple ALL (incl. captive/time/.cn) + Microsoft ALL (zero CN CDN exceptions) + Google ALL
+      6. Steam remaining services (login/CM/store/community/overseas download/mixed CDN) + geosite:overseas-strict
+      7. Confirmed domestic allowlist (geosite:cn-strict — mathematically disjoint from all overseas/ad domains, zero bare .cn)
+      8. Unknown public domains (regexp:\\.[a-zA-Z] -> UDP/443 block + proxy; NEVER falls through to geoip:cn even if CN IP)
+      9. Native raw IP independent judgment (geoip:private -> CN DNS IPs -> explicit overseas IPs -> geoip:cn -> overseas UDP/443 block)
+     10. Final outboundTag = proxy (domainStrategy = AsIs)
+  - Strict zero-fallback DNS isolation (even on v2rayN 7.25.6 SimpleDNS):
+      * ALL proxy and block rules set ruleType=1 (routing-only -> zero ProxyDomainList DNS overlap).
+      * ONLY disjoint direct rules (geosite:private, CN_DNS_DOMAINS, 12 Steam CN download hosts, geosite:cn-strict)
+        carry ruleType=0 so DirectDNS (skipFallback=true) NEVER matches any overseas or unknown domain under any fault mode.
 """
 
 from __future__ import annotations
@@ -26,6 +34,7 @@ OUT_DIR = ROOT / "v2rayN"
 UPSTREAM_CACHE_DIR = ROOT / "upstream"
 UPSTREAM_ADS_CACHE = UPSTREAM_CACHE_DIR / "awavenue-only-ads.list"
 UPSTREAM_ADS_HEALTH = UPSTREAM_CACHE_DIR / "adblock-health.json"
+POLICY_PATH = ROOT / "scripts" / "policy.json"
 RAW_BASE = "https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/v2rayN"
 
 MIN_ADBLOCK_RULES = 500
@@ -41,6 +50,7 @@ AWAVENUE_ONLY_ADS_URL = (
 DOMAIN_TOKEN_RE = re.compile(
     r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
 )
+IPV4_LITERAL_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
 
 CN_DNS_DOMAINS = [
     "domain:alidns.com",
@@ -90,325 +100,29 @@ CN_DNS_IPS = [
     "52.80.60.30",
 ]
 
-# 100% pure ad-serving networks (NO analytics, NO tag managers, NO checkout/affiliate/captcha/CDN).
-STRICT_FOREIGN_AD_SUFFIXES = (
-    "doubleclick.net",
-    "doubleclick-cn.net",
-    "doubleclick.cn",
-    "googleadsserving.cn",
-    "googlesyndication.com",
-    "googleadservices.com",
-    "adservice.google.com",
-    "2mdn.net",
-    "2mdn-cn.net",
-    "admob.com",
-    "admob-cn.com",
-    "taboola.com",
-    "outbrain.com",
-    "adnxs.com",
-    "adsrvr.org",
-    "amazon-adsystem.com",
-    "criteo.com",
-    "criteo.net",
-    "pubmatic.com",
-    "openx.net",
-    "rubiconproject.com",
-    "casalemedia.com",
-    "media.net",
-    "unityads.unity3d.com",
-    "applovin.com",
-    "applvn.com",
-    "vungle.com",
-    "supersonicads.com",
-    "ironsrc.com",
-    "chartboost.com",
-    "mopub.com",
-    "smartadserver.com",
-    "indexww.com",
-    "bidswitch.net",
-    "advertising.com",
-    "adcolony.com",
-    "inmobi.com",
-    "moatads.com",
-    "doubleverify.com",
-    "adsafeprotected.com",
-    "revcontent.com",
-    "mgid.com",
-    "popads.net",
-    "propellerads.com",
-    "exoclick.com",
-)
-
-# Guaranteed domestic pure-ad fallback domains (active even if upstream fetch fails)
-STRICT_CN_AD_FALLBACK_EXACT = (
-    "ad.12306.cn",
-    "ad.qq.com",
-    "adsfile.qq.com",
-    "c2.gdt.qq.com",
-    "pgdt.gtimg.cn",
-    "ad4.sina.com.cn",
-    "adbox.sina.com.cn",
-    "ad.api.3g.youku.com",
-    "ad.bn.netease.com",
-    "ads-img-al.xhscdn.com",
-    "ads-img-qc.xhscdn.com",
-    "t-dsp.pinduoduo.com",
-    "pos.baidu.com",
-    "cpro.baidu.com",
-    "eclick.baidu.com",
-    "mobads.baidu.com",
-)
-
-# Hard allowlist: NEVER block e-commerce, checkout, payment, captcha, auth, image CDNs, core app APIs, or site analytics.
-ADBLOCK_PROTECTED_EXACT = {
-    "img2.360buyimg.com",
-    "mapi.m.jd.com",
-    "kepler.jd.com",
-    "hybrid.miniapp.taobao.com",
-    "wcp.taobao.com",
-    "baichuan-sdk.taobao.com",
-    "baichuan-sdk.alicdn.com",
-    "gvideo.qpic.cn",
-    "business-api.tiktok.com",
-    "ads-api.twitter.com",
-    "api-adservices.apple.com",
-    "static.cloudflareinsights.com",
-    "collector.github.com",
-    "www.googletagmanager.com",
-    "googletagmanager.com",
-    "www.google-analytics.com",
-    "google-analytics.com",
-    "app-measurement.com",
-    # Verified functional endpoints present in upstream AWAvenue Only.Ads that break core app features if blocked
-    "statics.woozooo.com",
-    "heads-fa.spotify.com",
-    "heads-ak.spotify.com.edgesuite.net",
-    "video.dispatch.tc.qq.com",
-    "vlive.qqvideo.tc.qq.com",
-    "api5-normal-quic-lf.ixigua.com",
-    "search.ixigua.com",
-    "search3-search.ixigua.com",
-    "search5-search-hl.ixigua.com",
-    "search5-search.ixigua.com",
-    "cdn.hpplay.com.cn",
-    "conf.hpplay.cn",
-    "gslb.hpplay.cn",
-    "hpplay.cdn.cibn.cc",
-    "image.hpplay.cn",
-    "sdkauth.hpplay.cn",
-    "sl.hpplay.cn",
-    "tvapp.hpplay.cn",
-    "vipauth.hpplay.cn",
-    "vipgslb.hpplay.cn",
-    "api.installer.xiaomi.com",
-    "service.vmos.cn",
-    "live-api.hktvmall.com",
-    "weather-community-drcn.weather.dbankcloud.cn",
-    "pay.sboot.cn",
-}
-
-ADBLOCK_PROTECTED_SUFFIXES = (
-    "adjust.cn",
-    "adjust.com",
-)
-
-ADBLOCK_PROTECTED_SUBSTRINGS = (
-    "360buyimg",
-    "miniapp.taobao",
-    "baichuan-sdk",
-    "wxamedia.com",
-    "alipay",
-    "stripe",
-    "paypal",
-    "shopify",
-    "checkout",
-    "cloudflare",
-    "turnstile",
-    "recaptcha",
-    "hcaptcha",
-    "arkoselabs",
-    "funcaptcha",
-    "github.com",
-    "githubusercontent",
-    "githubassets",
-    "googletagmanager",
-    "google-analytics",
-    "douyinpic",
-    "byteimg",
-    "kwimgs",
-    "hdslb",
-    "bilivideo",
-)
-
-APPLE_ALL_PROXY_DOMAINS = [
-    # All Apple servers via proxy (App Store downloads, iCloud, updates, Apple ID, TV+, Intelligence, News, Podcasts)
-    "geosite:apple",
-    "geosite:apple-cn",
-    "geosite:apple-tvplus",
-    "geosite:apple-intelligence",
-    "geosite:icloudprivaterelay",
-    "domain:apple.com",
-    "domain:apple.com.cn",
-    "domain:apple.cn",
-    "domain:icloud.com",
-    "domain:icloud.com.cn",
-    "domain:icloud-content.com",
-    "domain:icloud-content.com.cn",
-    "domain:cdn-apple.com",
-    "domain:mzstatic.com",
-    "domain:aaplimg.com",
-    "domain:me.com",
-    "domain:apple-cloudkit.com",
-    "domain:apple-dns.net",
-    "domain:apple.news",
-    "domain:itunes.com",
-    "domain:apple-relay.cloudflare.com",
-    "domain:apple-relay.fastly-edge.com",
-    "domain:cp4.cloudflare.com",
-    "full:apple.com.cdn20.com",
-    "full:apple.com.mwcloudcdn.com",
-    "full:apple.com.mwcname.com",
+# Explicit non-shared overseas IP blocks (Apple AS714 + Telegram official CIDRs; zero broad AWS/GCP/Akamai/Vultr blocks)
+EXPLICIT_OVERSEAS_NATIVE_IPS = [
+    "17.0.0.0/8",
+    "91.105.192.0/23",
+    "91.108.4.0/22",
+    "91.108.8.0/22",
+    "91.108.12.0/22",
+    "91.108.16.0/22",
+    "91.108.20.0/22",
+    "91.108.56.0/22",
+    "149.154.160.0/20",
+    "185.76.151.0/24",
+    "2001:67c:4e8::/48",
+    "2001:b28:f23c::/48",
+    "2001:b28:f23d::/48",
+    "2001:b28:f23f::/48",
+    "2001:b28:f23f::/48",
+    "2a0a:f280::/32",
 ]
 
-# Surgical international TikTok domains placed ahead of geosite:cn (excludes domestic DouYin / bytedapm / ibytedtos)
-TIKTOK_OVERSEAS_DOMAINS = [
-    "domain:tiktok.com",
-    "domain:tiktokd.net",
-    "domain:tiktokd.org",
-    "domain:tik-tokapi.com",
-    "domain:tiktokrow-cdn.com",
-    "domain:ttwebview.com",
-    "domain:tiktokv.com",
-    "domain:tiktokv.us",
-    "domain:tiktokv.eu",
-    "domain:tiktokw.us",
-    "domain:tiktokw.eu",
-    "domain:tiktokcdn.com",
-    "domain:tiktokcdn-us.com",
-    "domain:tiktokcdn-eu.com",
-    "domain:tiktokeu-cdn.com",
-    "domain:ttcdn-us.com",
-    "domain:ttwstatic.com",
-    "domain:ttlivecdn.com",
-    "domain:ttoverseaus.net",
-    "domain:tiktok-row.net",
-    "domain:tiktokshop.com",
-    "domain:tiktokglobalshopv.com",
-    "domain:byteoversea.com",
-    "domain:byteoversea.net",
-    "domain:byteglb.com",
-    "domain:byteintlapi.com",
-    "domain:bytegecko-i18n.com",
-    "domain:isnssdk.com",
-    "domain:ibyteimg.com",
-    "domain:ipstatp.com",
-    "domain:sgpstatp.com",
-    "domain:muscdn.com",
-    "domain:musical.ly",
-]
 
-# Verified overseas high-value & CN-blocked services shadowed by geosite:cn or missing from geolocation-!cn
-OVERSEAS_CORE_SUPPLEMENT_DOMAINS = [
-    "domain:appstore.com",
-    "domain:cdn-apple-mapkit.com",
-    "domain:capcut.com",
-    "domain:capcutapi.com",
-    "domain:capcutapi.us",
-    "domain:capcutcdn-us.com",
-    "domain:capcutstatic.com",
-    "domain:tiktokmusic.app",
-    "full:openai-api.arkoselabs.com",
-    "domain:grokcli.io",
-    "domain:grokusercontent.com",
-    "domain:zed.dev",
-    "domain:kimi.ai",
-    "domain:moonshot.ai",
-    "domain:qwen.ai",
-    "domain:qwenlm.ai",
-    "domain:minimax.io",
-    "domain:qoder.com",
-    "domain:lovart.ai",
-    # Blocked or pure-international services shadowed by geosite:cn
-    "domain:pikpak.me",
-    "domain:pikpakdrive.com",
-    "domain:sci-hub.ee",
-    "domain:picacgp.com",
-    "domain:binancezh.kim",
-    "domain:binancezh.link",
-    "domain:oklink.com",
-    "domain:hotcoin.com",
-    "domain:hoyoverse.com",
-    "domain:genshinimpact.com",
-    "domain:honkaistarrail.com",
-    "domain:honkaiimpact3.com",
-    "domain:zenlesszonezero.com",
-    "domain:yostar.net",
-    "domain:alibabacloud.com",
-    "domain:futunn.com",
-    "domain:moomoo.com",
-    "domain:tigerbrokers.com",
-    "domain:lbkrs.com",
-    "domain:gryphline.net",
-    "domain:skport.com",
-    "domain:easebar.com",
-    "domain:rumt-us.com",
-    "domain:tebex.io",
-    "domain:ae-rus.net",
-]
-
-# Pre-CN overseas domains whose UDP/443 QUIC is rejected at routing layer (ruleType=1, zero DNS NXDOMAIN)
-# so they never fall through to geosite:cn and leak real direct IP.
-PRE_CN_OVERSEAS_QUIC_DOMAINS = [
-    *APPLE_ALL_PROXY_DOMAINS,
-    *TIKTOK_OVERSEAS_DOMAINS,
-    *OVERSEAS_CORE_SUPPLEMENT_DOMAINS,
-    "domain:google.cn",
-    "domain:g.cn",
-]
-
-# Post-CN overseas geosites whose UDP/443 QUIC is rejected at routing layer (ruleType=1, zero DNS NXDOMAIN)
-# BEFORE the protocol-agnostic overseas proxy rules, so non-443 UDP (e.g. UDP/5000) ALWAYS routes via proxy
-# even if DNS ever returned a domestic/polluted IP (eliminates non-443 UDP -> geoip:cn direct leak).
-POST_CN_OVERSEAS_QUIC_DOMAINS = [
-    "geosite:google",
-    "geosite:category-ai-!cn",
-    "geosite:geolocation-!cn",
-]
-
-# Split strictly into region-qualified geosites (*@cn) vs non-region items.
-# Why: v2rayN 7.25.6 SingboxDnsService.cs splits a single direct rule when DirectExpectedIPs=geoip:cn
-# is enabled AND calls BuildMultiRules twice with the SAME item.Id, causing sing-box to crash with
-# "FATAL: duplicate evaluate tag". Keeping them in separate rules guarantees 100% unique tags.
-CN_REGION_CDN_GEOSITES = [
-    "geosite:category-games@cn",
-    "geosite:steam@cn",
-    "geosite:category-game-platforms-download@cn",
-    "geosite:microsoft@cn",
-]
-
-CN_NON_REGION_DIRECT_DOMAINS = [
-    "geosite:category-public-tracker",
-    "domain:googleapis.cn",
-    "domain:gstatic.cn",
-    "domain:ggpht.cn",
-    "domain:steamcontent.com",
-    "domain:msftconnecttest.com",
-    "domain:msftncsi.com",
-    "domain:windowsupdate.com",
-    "domain:update.microsoft.com",
-    "domain:dl.delivery.mp.microsoft.com",
-    "domain:officecdn.microsoft.com",
-    "domain:officecdnmac.microsoft.com",
-    "full:officecdn-microsoft-com.akamaized.net",
-    "full:res.cdn.office.net",
-    "full:res-1.cdn.office.net",
-    "full:res-2.cdn.office.net",
-    "full:res-h3.public.cdn.office.net",
-    "full:statics.teams.cdn.office.net",
-    "domain:b.c2r.ts.cdn.office.net",
-    "domain:f.c2r.ts.cdn.office.net",
-    "domain:ibytedtos.com",
-]
+def load_policy() -> dict:
+    return json.loads(POLICY_PATH.read_text(encoding="utf-8"))
 
 
 def _is_cn_region_geosite(entry: str) -> bool:
@@ -452,11 +166,42 @@ def load_custom(path: Path) -> list[str]:
     return items
 
 
+def _norm_rule_target(item: str) -> str:
+    s = item.strip().lower()
+    return s.split(":", 1)[1].strip(".") if ":" in s else s.strip(".")
+
+
+def validate_custom_conflicts(
+    custom_direct: list[str],
+    custom_proxy: list[str],
+    custom_block: list[str],
+) -> None:
+    """Abort build immediately if the same target appears in conflicting custom files (Policy v1.0 §6)."""
+    sets = {
+        "custom-direct.txt": {_norm_rule_target(x): x for x in custom_direct},
+        "custom-proxy.txt": {_norm_rule_target(x): x for x in custom_proxy},
+        "custom-block.txt": {_norm_rule_target(x): x for x in custom_block},
+    }
+    conflicts: list[str] = []
+    names = list(sets.keys())
+    for i in range(len(names)):
+        for j in range(i + 1, len(names)):
+            a, b = names[i], names[j]
+            overlap = sorted(set(sets[a]) & set(sets[b]))
+            for dom in overlap:
+                conflicts.append(f"  {dom}: {a} ({sets[a][dom]}) <-> {b} ({sets[b][dom]})")
+    if conflicts:
+        raise RuntimeError(
+            "Conflicting custom rules detected (same target assigned contradictory actions); aborting build:\n"
+            + "\n".join(conflicts)
+        )
+
+
 def fetch_text(url: str, retries: int = 3) -> str:
     last_err: Exception | None = None
     for attempt in range(1, retries + 1):
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (v2ray-rules-auto/4.0)"})
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (v2ray-rules-auto/5.0)"})
             with urllib.request.urlopen(req, timeout=25) as resp:
                 data = resp.read().decode("utf-8", errors="replace")
             if "<html" in data[:300].lower() or "<!doctype html" in data[:300].lower():
@@ -469,22 +214,11 @@ def fetch_text(url: str, retries: int = 3) -> str:
     raise RuntimeError(f"Failed to fetch {url}: {last_err}")
 
 
-def is_protected_from_adblock(domain: str) -> bool:
-    d = domain.lower().strip(".")
-    if d in ADBLOCK_PROTECTED_EXACT:
-        return True
-    if any(d == s or d.endswith("." + s) for s in ADBLOCK_PROTECTED_SUFFIXES):
-        return True
-    if any(sub in d for sub in ADBLOCK_PROTECTED_SUBSTRINGS):
-        return True
-    return False
-
-
 def is_covered_by_suffix(domain: str, suffixes: set[str]) -> bool:
     if domain in suffixes:
         return True
     parts = domain.split(".")
-    for i in range(1, len(parts) - 1):
+    for i in range(1, len(parts)):
         if ".".join(parts[i:]) in suffixes:
             return True
     return False
@@ -494,7 +228,7 @@ def collapse_suffixes(domains: set[str]) -> list[str]:
     kept: set[str] = set()
     for d in sorted(domains, key=lambda x: (x.count("."), x)):
         parts = d.split(".")
-        if not any(".".join(parts[i:]) in kept for i in range(1, len(parts) - 1)):
+        if not any(".".join(parts[i:]) in kept for i in range(1, len(parts))):
             kept.add(d)
     return sorted(kept)
 
@@ -511,7 +245,7 @@ def _parse_awavenue_text(txt: str) -> tuple[set[str], set[str]]:
             continue
         rtype = parts[0].upper()
         val = parts[1].lower().strip(".")
-        if not DOMAIN_TOKEN_RE.match(val):
+        if not DOMAIN_TOKEN_RE.match(val) or IPV4_LITERAL_RE.match(val):
             continue
         if rtype == "DOMAIN":
             exact.add(val)
@@ -521,7 +255,6 @@ def _parse_awavenue_text(txt: str) -> tuple[set[str], set[str]]:
 
 
 def is_auto_adblock_rule(rule: dict) -> bool:
-    """Explicitly identify the auto-compiled pure-ad rule (distinct from user custom-block.txt rules)."""
     return (
         rule.get("outboundTag") == "block"
         and bool(rule.get("domain"))
@@ -546,10 +279,24 @@ def _previous_published_ad_count() -> int:
 
 
 def compile_strict_adblock_domains(
+    policy: dict,
     custom_direct: list[str],
     custom_proxy: list[str],
 ) -> list[str]:
-    """Compile surgical domestic + foreign pure-ad domains with local cache fallback & shrinkage guards."""
+    """Compile surgical domestic + foreign pure-ad domains with cache fallback, first_failure_at 168h guard & shrinkage check."""
+    ad_cfg = policy["adblock"]
+    protected_exact = {d.lower().strip(".") for d in ad_cfg["protected_exact"]}
+    protected_suffixes = tuple(d.lower().strip(".") for d in ad_cfg["protected_suffixes"])
+    protected_substrings = tuple(d.lower() for d in ad_cfg["protected_substrings"])
+
+    def _is_protected(domain: str) -> bool:
+        d = domain.lower().strip(".")
+        if d in protected_exact:
+            return True
+        if any(d == s or d.endswith("." + s) for s in protected_suffixes):
+            return True
+        return any(sub in d for sub in protected_substrings)
+
     override_exact: set[str] = set()
     override_suffix: set[str] = set()
     for item in (*custom_direct, *custom_proxy):
@@ -564,8 +311,8 @@ def compile_strict_adblock_domains(
     def _is_user_overridden(d: str) -> bool:
         return d in override_exact or is_covered_by_suffix(d, override_suffix)
 
-    suffix_set: set[str] = set(STRICT_FOREIGN_AD_SUFFIXES)
-    exact_set: set[str] = set(STRICT_CN_AD_FALLBACK_EXACT)
+    suffix_set: set[str] = {d.lower().strip(".") for d in ad_cfg["strict_foreign_ad_suffixes"]}
+    exact_set: set[str] = {d.lower().strip(".") for d in ad_cfg["strict_cn_ad_fallback_exact"]}
 
     UPSTREAM_CACHE_DIR.mkdir(parents=True, exist_ok=True)
     now_dt = datetime.now(timezone.utc)
@@ -602,7 +349,7 @@ def compile_strict_adblock_domains(
 
     clean_suffix = {
         d for d in suffix_set
-        if not _is_user_overridden(d) and not is_protected_from_adblock(d)
+        if not _is_user_overridden(d) and not _is_protected(d)
     }
     collapsed_suffix = collapse_suffixes(clean_suffix)
     collapsed_suffix_set = set(collapsed_suffix)
@@ -610,27 +357,22 @@ def compile_strict_adblock_domains(
     clean_exact = sorted(
         d for d in exact_set
         if not _is_user_overridden(d)
-        and not is_protected_from_adblock(d)
+        and not _is_protected(d)
         and not is_covered_by_suffix(d, collapsed_suffix_set)
     )
 
-    compiled = (
-        [f"domain:{d}" for d in collapsed_suffix]
-        + [f"full:{d}" for d in clean_exact]
-    )
+    compiled = [f"domain:{d}" for d in collapsed_suffix] + [f"full:{d}" for d in clean_exact]
 
     if len(compiled) < MIN_ADBLOCK_RULES:
         raise RuntimeError(
-            f"AdBlock rule count {len(compiled)} fell below hard minimum {MIN_ADBLOCK_RULES} (source={loaded_from}); "
-            "aborting build to prevent publishing a broken adblock list!"
+            f"AdBlock rule count {len(compiled)} fell below hard minimum {MIN_ADBLOCK_RULES} (source={loaded_from}); aborting!"
         )
     prev_count = _previous_published_ad_count()
     if prev_count >= MIN_ADBLOCK_RULES:
         shrink_pct = (prev_count - len(compiled)) / prev_count * 100.0
         if shrink_pct > MAX_ADBLOCK_SHRINK_PCT:
             raise RuntimeError(
-                f"AdBlock rule count shrank abnormally: {prev_count} -> {len(compiled)} (-{shrink_pct:.1f}% > {MAX_ADBLOCK_SHRINK_PCT}%); "
-                "aborting build!"
+                f"AdBlock rule count shrank abnormally: {prev_count} -> {len(compiled)} (-{shrink_pct:.1f}% > {MAX_ADBLOCK_SHRINK_PCT}%); aborting!"
             )
 
     if used_fallback:
@@ -657,7 +399,6 @@ def compile_strict_adblock_domains(
         UPSTREAM_ADS_HEALTH.write_text(json.dumps(health_record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     else:
         age_hours = 0.0
-        # Avoid meaningless daily timestamp-only commits when upstream is healthy and rule count is unchanged.
         is_already_clean = (
             prev_health.get("status") == "ok"
             and prev_health.get("first_failure_at") is None
@@ -694,31 +435,31 @@ def compile_strict_adblock_domains(
 
 def build_whitelist(
     *,
-    strict_ads: list[str] | None,
+    policy: dict,
+    strict_ads: list[str],
     custom_block: list[str],
     custom_direct: list[str],
     custom_proxy: list[str],
 ) -> list[dict]:
     rules: list[dict] = []
 
+    # --- Layer 1: Exact Custom Overrides (conflict-checked) ---
     if custom_block:
         rules.append({
             "outboundTag": "block",
             "enabled": True,
             "ruleType": 1,
-            "remarks": "自定义拦截(仅路由层TCP RST秒拒，零Windows DNS 11s转圈)",
+            "remarks": "1.自定义拦截(仅路由层TCP RST秒拒，零DNS NXDOMAIN)",
             "domain": custom_block,
         })
-
     if custom_direct:
-        _append_safe_direct_rules(rules, custom_direct, "自定义直连")
-
+        _append_safe_direct_rules(rules, custom_direct, "1.自定义直连")
     if custom_proxy:
         rules.append({
             "outboundTag": "block",
             "enabled": True,
             "ruleType": 1,
-            "remarks": "阻断自定义代理QUIC(UDP443)强制稳定TCP（仅路由层，零DNS NXDOMAIN）",
+            "remarks": "1.自定义代理QUIC(UDP443)阻断",
             "domain": custom_proxy,
             "port": "443",
             "network": "udp",
@@ -726,186 +467,216 @@ def build_whitelist(
         rules.append({
             "outboundTag": "proxy",
             "enabled": True,
-            "remarks": "自定义代理",
+            "ruleType": 1,
+            "remarks": "1.自定义代理（继承海外DNS与UDP保护）",
             "domain": custom_proxy,
         })
 
+    # --- Layer 2: Local Devices (strictly private/LAN hostnames & domestic DNS domains) + BT protocol ---
     rules.extend([
         {
             "outboundTag": "direct",
             "enabled": True,
-            "remarks": "BitTorrent直连（避免BT/PT流量消耗VPS与DMCA风险）",
+            "ruleType": 1,
+            "remarks": "2.BitTorrent协议直连例外（仅Windows协议级支持）",
             "protocol": ["bittorrent"],
         },
         {
             "outboundTag": "direct",
             "enabled": True,
-            "remarks": "局域网域名直连",
+            "remarks": "2.本地与局域网设备域名直连（仅明确内网名称）",
             "domain": ["geosite:private"],
         },
         {
             "outboundTag": "direct",
             "enabled": True,
-            "remarks": "中国公共DNS域名直连",
+            "remarks": "2.中国公共DNS域名直连",
             "domain": CN_DNS_DOMAINS,
         },
     ])
 
-    # Surgical domestic + foreign pure-ad blocking:
-    # - Placed ahead of CN/overseas rules so BOTH domestic & foreign verified pure ads are blocked.
-    # - Strictly filtered against e-commerce/payment/captcha/CDN/analytics allowlist (zero order disruption).
-    # - `ruleType: 1` (ERuleType.Routing) prevents sing-box TUN DNS NXDOMAIN -> zero 11.2s Windows stall.
-    if strict_ads:
-        rules.append({
-            "outboundTag": "block",
-            "enabled": True,
-            "ruleType": 1,
-            "remarks": f"国内外精准纯广告拦截({len(strict_ads)}条；零电商/图片/支付误杀，仅路由TCP RST秒拒)",
-            "domain": strict_ads,
-        })
+    # --- Layer 3: Strict Domestic + Foreign Pure-Ad Block (ahead of brands, Steam & domestic allowlist) ---
+    rules.append({
+        "outboundTag": "block",
+        "enabled": True,
+        "ruleType": 1,
+        "remarks": f"{AUTO_ADBLOCK_REMARKS_PREFIX}{len(strict_ads)}条；零电商/支付/功能误杀，仅路由TCP RST秒拒)",
+        "domain": strict_ads,
+    })
 
-    # Pre-CN overseas services:
-    # 1) Block UDP/443 QUIC at routing layer ONLY (ruleType=1 -> SingboxDnsService skips it, ZERO DNS NXDOMAIN)
-    #    so Apple/TikTok/Google.cn UDP/443 NEVER falls through into geosite:cn and leaks real direct IP.
-    # 2) Route all remaining TCP & non-443 UDP for Apple, TikTok and Google.cn strictly to proxy.
+    # --- Layer 4: Steam China Mainland Game Content & Patch Download Nodes ONLY (sole overseas download exception) ---
+    steam_cn_dl_domains = [f"full:{x['host'].lower()}" for x in policy["steam_cn_download_hosts"]]
+    rules.append({
+        "outboundTag": "direct",
+        "enabled": True,
+        "remarks": f"4.Steam中国大陆游戏内容下载与更新节点直连（仅{len(steam_cn_dl_domains)}个经核实精确主机，使用国内DNS）",
+        "domain": steam_cn_dl_domains,
+    })
+
+    # --- Layer 5: Four Fixed Overseas Sites + Apple ALL + Microsoft ALL + Google ALL (all ruleType=1 -> default RemoteDNS) ---
+    layer5_domains = list(dict.fromkeys([
+        *[f"full:{h.lower()}" for h in policy["four_fixed_overseas"]],
+        *[f"full:{h.lower()}" for h in policy["apple_force_proxy_exact"]],
+        *[f"domain:{d.lower()}" for d in policy["apple_force_proxy_suffixes"]],
+        *[f"full:{h.lower()}" for h in policy["microsoft_force_proxy_exact"]],
+        *[f"domain:{d.lower()}" for d in policy["microsoft_force_proxy_suffixes"]],
+        *[f"domain:{d.lower()}" for d in policy["google_force_proxy_suffixes"]],
+    ]))
     rules.extend([
         {
             "outboundTag": "block",
             "enabled": True,
             "ruleType": 1,
-            "remarks": "阻断前置海外(Apple/TikTok/Google.cn)QUIC(UDP443)防落入cn泄露直连IP（仅路由层，零DNS NXDOMAIN）",
-            "domain": PRE_CN_OVERSEAS_QUIC_DOMAINS,
+            "remarks": "5.阻断四固定站点/Apple/Microsoft/Google QUIC(UDP443)",
+            "domain": layer5_domains,
             "port": "443",
             "network": "udp",
         },
         {
             "outboundTag": "proxy",
             "enabled": True,
-            "remarks": "Apple全系服务代理（含App Store下载/iCloud/国区域名/系统更新/Apple ID/TV+/Intelligence）",
-            "domain": APPLE_ALL_PROXY_DOMAINS,
-        },
-        {
-            "outboundTag": "proxy",
-            "enabled": True,
-            "remarks": "TikTok国际核心域名代理（防geosite:cn截胡且不伤国内抖音）",
-            "domain": TIKTOK_OVERSEAS_DOMAINS,
-        },
-        {
-            "outboundTag": "proxy",
-            "enabled": True,
-            "remarks": "海外核心补充服务代理（CapCut/AppStore/MapKit/Grok/Arkose/Zed/国际版AI）",
-            "domain": OVERSEAS_CORE_SUPPLEMENT_DOMAINS,
-        },
-        {
-            "outboundTag": "proxy",
-            "enabled": True,
-            "remarks": "Google中国跳转域名代理（避免被geosite:cn截胡）",
-            "domain": ["domain:google.cn", "domain:g.cn"],
+            "ruleType": 1,
+            "remarks": "5.四固定海外站点及Apple/Microsoft/Google全系强制代理（含captive/time/微软全系/Google CN）",
+            "domain": layer5_domains,
         },
     ])
 
-    # Keep whitelist.json and whitelist-noad.json 100% structurally identical for all non-ad traffic
-    # (googleapis.cn / gstatic.cn stay direct in both editions; doubleclick/google.com go proxy in noad).
-
-    # 国内全生态与大流量CDN直连：完整保留国内HTTP/3 QUIC加速
-    rules.extend([
-        {
-            "outboundTag": "direct",
-            "enabled": True,
-            "remarks": "国内域名直连（保留国内QUIC极限低延迟）",
-            "domain": ["geosite:cn"],
-        },
-        {
-            "outboundTag": "direct",
-            "enabled": True,
-            "remarks": ".cn后缀直连（保留国内QUIC极限低延迟）",
-            "domain": ["geosite:tld-cn"],
-        },
-        {
-            "outboundTag": "direct",
-            "enabled": True,
-            "remarks": "国内游戏下载/微软国内CDN直连（纯@cn组，防v2rayN sing-box标签冲突）",
-            "domain": CN_REGION_CDN_GEOSITES,
-        },
-        {
-            "outboundTag": "direct",
-            "enabled": True,
-            "remarks": "微软更新/联网检测/BT Tracker直连（非区域独立组）",
-            "domain": CN_NON_REGION_DIRECT_DOMAINS,
-        },
-    ])
-
-    # Known overseas domains:
-    # 1) Reject UDP/443 QUIC at routing layer ONLY (ruleType=1 -> zero TUN DNS NXDOMAIN);
-    # 2) Route ALL remaining TCP & non-443 UDP (e.g. UDP/5000 games/voice/Telegram) strictly to proxy
-    #    BEFORE IP rules so polluted/domestic CDN IPs can NEVER hijack overseas non-443 UDP into geoip:cn direct.
+    # --- Layer 6: Steam Remaining Services + All Other Confirmed Overseas Services (geosite:overseas-strict) ---
+    steam_proxy_domains = list(dict.fromkeys([
+        *[f"full:{h.lower()}" for h in policy["steam_overseas_and_core_proxy_exact"]],
+        *[f"domain:{d.lower()}" for d in policy["steam_overseas_and_core_proxy_suffixes"]],
+    ]))
     rules.extend([
         {
             "outboundTag": "block",
             "enabled": True,
             "ruleType": 1,
-            "remarks": "阻断海外核心域QUIC(UDP443)强制稳定TCP（仅路由层，零DNS NXDOMAIN）",
-            "domain": POST_CN_OVERSEAS_QUIC_DOMAINS,
+            "remarks": "6a.阻断Steam其余全业务QUIC(UDP443)",
+            "domain": steam_proxy_domains,
             "port": "443",
             "network": "udp",
         },
         {
             "outboundTag": "proxy",
             "enabled": True,
-            "remarks": "Google与海外AI服务代理（TCP与非443 UDP全代理，防污染IP漏直连）",
-            "domain": ["geosite:google", "geosite:category-ai-!cn"],
+            "ruleType": 1,
+            "remarks": "6a.Steam登录/CM/商店/社区/云存档/海外下载及混合CDN全代理",
+            "domain": steam_proxy_domains,
+        },
+        {
+            "outboundTag": "block",
+            "enabled": True,
+            "ruleType": 1,
+            "remarks": "6b.阻断其余已知海外业务QUIC(UDP443)",
+            "domain": ["geosite:overseas-strict"],
+            "port": "443",
+            "network": "udp",
         },
         {
             "outboundTag": "proxy",
             "enabled": True,
-            "remarks": "境外域名代理（TCP与非443 UDP全代理，防污染IP漏直连）",
-            "domain": ["geosite:geolocation-!cn"],
+            "ruleType": 1,
+            "remarks": "6b.其余明确海外业务代理（AI/GitHub/TikTok/CapCut/PS/Nintendo/Xbox/Epic/流媒体/海外补集）",
+            "domain": ["geosite:overseas-strict"],
         },
-        # --- IP规则区（全部位于domain规则之后；IPIfNonMatch 仅对未收录域名才触发 resolve + geoip:cn）---
+    ])
+
+    # --- Layer 7: Confirmed Domestic Allowlist (geosite:cn-strict: 0 overlap with overseas/ads, 0 bare .cn) ---
+    rules.append({
+        "outboundTag": "direct",
+        "enabled": True,
+        "remarks": "7.已确认国内业务白名单直连（geosite:cn-strict；零海外重叠、不含裸.cn，保留国内QUIC）",
+        "domain": ["geosite:cn-strict"],
+    })
+
+    # --- Layer 8: Unknown Public Domains -> Overseas DNS & Proxy (NEVER falls into geoip:cn or geoip:private) ---
+    # regexp:\.[a-zA-Z] matches every public FQDN (incl. unknown .cn & IDN punycode) and NEVER matches raw IPv4/IPv6.
+    rules.extend([
+        {
+            "outboundTag": "block",
+            "enabled": True,
+            "ruleType": 1,
+            "remarks": "8.阻断未知公网域名QUIC(UDP443)",
+            "domain": [r"regexp:\.[a-zA-Z]"],
+            "port": "443",
+            "network": "udp",
+        },
+        {
+            "outboundTag": "proxy",
+            "enabled": True,
+            "ruleType": 1,
+            "remarks": "8.未知公网域名（含陌生.cn）默认代理（绝不按解析出的中国或私有IP改直连）",
+            "domain": [r"regexp:\.[a-zA-Z]"],
+        },
+    ])
+
+    # --- Layer 9: Native Raw IP Independent Judgment (ONLY reached by domain-less raw IP connections) ---
+    explicit_ov_ips = list(dict.fromkeys(EXPLICIT_OVERSEAS_NATIVE_IPS))
+    rules.extend([
         {
             "outboundTag": "direct",
             "enabled": True,
-            "remarks": "局域网IP直连",
+            "ruleType": 1,
+            "remarks": "9a.原生局域网IP直连",
             "ip": ["geoip:private"],
         },
         {
             "outboundTag": "direct",
             "enabled": True,
-            "remarks": "中国公共DNS IP直连",
+            "ruleType": 1,
+            "remarks": "9a.中国公共DNS原生IP直连",
             "ip": CN_DNS_IPS,
+        },
+        {
+            "outboundTag": "block",
+            "enabled": True,
+            "ruleType": 1,
+            "remarks": "9b.阻断明确海外原生IP的QUIC(UDP443)",
+            "ip": explicit_ov_ips,
+            "port": "443",
+            "network": "udp",
+        },
+        {
+            "outboundTag": "proxy",
+            "enabled": True,
+            "ruleType": 1,
+            "remarks": "9b.明确海外原生IP代理（Apple/Telegram等非共享云段）",
+            "ip": explicit_ov_ips,
         },
         {
             "outboundTag": "direct",
             "enabled": True,
-            "remarks": "未知域名按IP二次分流：国内IP直连",
+            "ruleType": 1,
+            "remarks": "9c.已确认中国大陆原生IP直连（仅无域名原生IP生效）",
             "ip": ["geoip:cn"],
         },
         {
             "outboundTag": "block",
             "enabled": True,
-            "remarks": "阻断未知海外IP的QUIC(UDP443)强制稳定TCP（带全量IP段，确保IPIfNonMatch先命中geoip:private与geoip:cn直连后再拦截）",
+            "ruleType": 1,
+            "remarks": "9d.阻断其余海外原生IP的QUIC(UDP443)",
             "ip": ["0.0.0.0/0", "::/0"],
             "port": "443",
             "network": "udp",
         },
-        # No explicit 0-65535 catch-all rule here: template.json sets finalOutboundTag="proxy" so
-        # IPIfNonMatch resolves unknown domains against geoip:cn before falling back to proxy.
     ])
+
     return rules
 
 
-def build_template() -> dict:
-    """Single unified v2rayN smart routing preset (Auto-v4.6)."""
+def build_template(policy: dict) -> dict:
+    """Single unified Policy v1.0 v2rayN smart routing preset (Auto-v5.0)."""
     return {
+        "policyVersion": policy["policy_version"],
         "routingItems": [
             {
-                "domainStrategy": "IPIfNonMatch",
+                "domainStrategy": "AsIs",
                 "finalOutboundTag": "proxy",
-                "remarks": "智能分流（国内外精准去广告·极速）",
+                "remarks": "智能分流（严格海外优先·Steam国内下载例外·精准去广告）",
                 "url": f"{RAW_BASE}/whitelist.json",
             }
         ],
-        "version": "Auto-v4.6",
+        "version": "Auto-v5.0",
     }
 
 
@@ -918,22 +689,26 @@ def write_json(path: Path, data: object) -> None:
 
 def main() -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
+    policy = load_policy()
     custom_direct = load_custom(ROOT / "custom-direct.txt")
     custom_proxy = load_custom(ROOT / "custom-proxy.txt")
     custom_block = load_custom(ROOT / "custom-block.txt")
-    strict_ads = compile_strict_adblock_domains(custom_direct, custom_proxy)
+    validate_custom_conflicts(custom_direct, custom_proxy, custom_block)
+
+    strict_ads = compile_strict_adblock_domains(policy, custom_direct, custom_proxy)
 
     write_json(
         OUT_DIR / "whitelist.json",
         build_whitelist(
+            policy=policy,
             strict_ads=strict_ads,
             custom_block=custom_block,
             custom_direct=custom_direct,
             custom_proxy=custom_proxy,
         ),
     )
-    write_json(OUT_DIR / "template.json", build_template())
-    print("Generated unified Auto-v4.6 v2rayN routing preset (whitelist.json + template.json) successfully.")
+    write_json(OUT_DIR / "template.json", build_template(policy))
+    print(f"Generated unified Auto-v5.0 (Policy v{policy['policy_version']}) v2rayN preset successfully.")
 
 
 if __name__ == "__main__":

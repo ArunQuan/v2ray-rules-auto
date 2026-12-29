@@ -1,15 +1,17 @@
 <#
 .SYNOPSIS
-    One-click v2rayN ultra-low-latency setup for ArunQuan/v2ray-rules-auto (Auto-v4.6 Unified).
+    One-click v2rayN Policy v1.0 setup for ArunQuan/v2ray-rules-auto (Auto-v5.0 Unified).
 .DESCRIPTION
     Pure Windows PowerShell 5.1+ native script (100% ASCII, no BOM, safe for both `irm | iex` and local execution):
     1. Auto-locates v2rayN folder (running process, common folders, or folder picker);
-    2. Downloads & SHA-256 verifies BOTH geoip.dat and geosite.dat from ONE pinned GitHub Release tag FIRST
-       while v2rayN (and your proxy) is STILL running, avoiding broken-proxy download failures;
+    2. Pre-downloads & SHA-256 verifies BOTH geoip.dat and geosite.dat (with Policy v1.0 cn-strict/overseas-strict)
+       from ONE pinned GitHub Release tag FIRST while v2rayN & proxy are STILL running;
     3. Gracefully closes running v2rayN via CloseMainWindow() so Windows system proxy is torn down cleanly;
-    4. Backs up guiNConfig.json (never touches your proxy nodes, subscriptions, or personal settings) and writes
-       Auto-v4.6 ConstItem / GuiItem (168h) / RoutingBasicItem (IPIfNonMatch) / SimpleDNSItem / TunModeItem (gvisor);
-    5. Atomically swaps the already-verified geoip.dat & geosite.dat files with full rollback on error.
+    4. Backs up guiNConfig.json (never touches proxy nodes, subscriptions, or personal settings) and writes
+       Policy v1.0 Auto-v5.0 settings (DomainStrategy=AsIs, DirectExpectedIPs="", BootstrapDNS=tcp://1.1.1.1,
+       ParallelQuery=false, UseSystemHosts=false, AddCommonHosts=false, GlobalFakeIp=false, TunModeItem.Stack=gvisor);
+    5. Atomically swaps both pre-verified .dat files with FULL rollback on failure:
+       restores previous .dat files, deletes any partial first-install .dat file, AND restores guiNConfig.json!
 .EXAMPLE
     irm https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/scripts/setup-v2rayN.ps1 | iex
 .EXAMPLE
@@ -143,7 +145,7 @@ function Download-WithOptionalProxy {
         OutFile         = $OutFile
         UseBasicParsing = $true
         TimeoutSec      = 60
-        Headers         = @{ "User-Agent" = "v2ray-rules-auto-setup/4.6" }
+        Headers         = @{ "User-Agent" = "v2ray-rules-auto-setup/5.0" }
     }
     if ($ProxyUrl) { $params["Proxy"] = $ProxyUrl }
     Invoke-WebRequest @params
@@ -156,7 +158,7 @@ function Resolve-PinnedReleaseTag {
             Uri             = $LatestApiUrl
             UseBasicParsing = $true
             TimeoutSec      = 25
-            Headers         = @{ "User-Agent" = "v2ray-rules-auto-setup/4.6" }
+            Headers         = @{ "User-Agent" = "v2ray-rules-auto-setup/5.0" }
         }
         if ($ProxyUrl) { $params["Proxy"] = $ProxyUrl }
         $rel = (Invoke-WebRequest @params).Content | ConvertFrom-Json
@@ -165,7 +167,7 @@ function Resolve-PinnedReleaseTag {
     $req = [System.Net.HttpWebRequest]::Create($LatestPageUrl)
     $req.AllowAutoRedirect = $false
     $req.Timeout = 25000
-    $req.UserAgent = "v2ray-rules-auto-setup/4.6"
+    $req.UserAgent = "v2ray-rules-auto-setup/5.0"
     if ($ProxyUrl) { $req.Proxy = New-Object System.Net.WebProxy($ProxyUrl) }
     $resp = $req.GetResponse()
     try {
@@ -210,7 +212,6 @@ function Stop-V2rayNGracefully {
         return $false
     }
 
-    # Step 1: Request graceful close first so v2rayN clears Windows system proxy & child cores cleanly
     foreach ($proc in $v2Procs) {
         try { [void]$proc.CloseMainWindow() } catch {}
     }
@@ -221,7 +222,6 @@ function Stop-V2rayNGracefully {
         Start-Sleep -Milliseconds 300
     }
 
-    # Step 2: Fallback force-stop only if still running (catch AccessDenied when v2rayN runs elevated)
     $remaining = @(Get-Process -Id ($v2Procs | Select-Object -ExpandProperty Id) -ErrorAction SilentlyContinue)
     if ($remaining.Count -gt 0) {
         try {
@@ -230,7 +230,6 @@ function Stop-V2rayNGracefully {
         } catch {
             throw "Cannot close elevated v2rayN from non-admin PowerShell ($($_.Exception.Message)). Exit v2rayN from system tray or run PowerShell as Administrator, then retry."
         }
-        # Clean up any orphaned xray / sing-box processes launched from the same v2rayN directory
         foreach ($coreName in @("xray", "sing-box")) {
             Get-Process -Name $coreName -ErrorAction SilentlyContinue | Where-Object {
                 try { $_.Path -and $_.Path.StartsWith($normDir, [System.StringComparison]::OrdinalIgnoreCase) } catch { $false }
@@ -245,7 +244,7 @@ function Stop-V2rayNGracefully {
 
 Write-Host ""
 Write-Host "===========================================================" -ForegroundColor Magenta
-Write-Host "  v2rayN Auto-v4.6 Unified Setup (ArunQuan/v2ray-rules-auto)" -ForegroundColor Magenta
+Write-Host "  v2rayN Auto-v5.0 Policy v1.0 Setup (ArunQuan/v2ray-rules-auto)" -ForegroundColor Magenta
 Write-Host "===========================================================" -ForegroundColor Magenta
 
 $targetDir = Find-V2rayNDir -Hint $V2rayNDir
@@ -259,19 +258,21 @@ if (-not (Test-Path $configPath)) {
 
 $geoDir = Resolve-GeoTargetDir -RootDir $targetDir
 
-Write-Info "Target Auto-v4.6 Unified settings:"
+Write-Info "Target Policy v1.0 Auto-v5.0 settings:"
 Write-Host "  - ConstItem.GeoSourceUrl                : $GeoSourceUrl"
 Write-Host "  - ConstItem.SrsSourceUrl                : $SrsSourceUrl"
 Write-Host "  - ConstItem.RouteRulesTemplateSourceUrl : $TemplateSourceUrl"
 Write-Host "  - GuiItem.AutoUpdateInterval            : 168h (weekly)"
-Write-Host "  - RoutingBasicItem.DomainStrategy       : IPIfNonMatch"
-Write-Host "  - SimpleDNSItem.DirectDNS               : 223.5.5.5,119.29.29.29"
-Write-Host "  - SimpleDNSItem.RemoteDNS               : tcp://1.1.1.1,tcp://8.8.8.8"
-Write-Host "  - SimpleDNSItem.BootstrapDNS            : 223.5.5.5"
-Write-Host "  - SimpleDNSItem.DirectExpectedIPs       : geoip:cn"
+Write-Host "  - RoutingBasicItem.DomainStrategy       : AsIs (unknown public domains -> proxy, native IP independent)"
+Write-Host "  - SimpleDNSItem.DirectDNS               : 223.5.5.5,119.29.29.29 (cn-strict + 12 Steam CN download hosts only)"
+Write-Host "  - SimpleDNSItem.RemoteDNS               : tcp://1.1.1.1,tcp://8.8.8.8 (overseas + unknown domains, 0 fallback)"
+Write-Host "  - SimpleDNSItem.BootstrapDNS            : tcp://1.1.1.1 (non-domestic bootstrap)"
+Write-Host "  - SimpleDNSItem.DirectExpectedIPs       : (empty; cn-strict is pre-verified disjoint)"
+Write-Host "  - SimpleDNSItem.UseSystemHosts          : false"
+Write-Host "  - SimpleDNSItem.AddCommonHosts          : false"
 Write-Host "  - SimpleDNSItem.BlockAAAAQuery          : $([bool]$BlockIPv6) (default false keeps IPv6)"
-Write-Host "  - SimpleDNSItem.ServeStale              : true (0.2ms optimistic DNS cache)"
-Write-Host "  - SimpleDNSItem.ParallelQuery           : $([bool]$EnableParallelQuery) (default false prevents Xray DNS cross-leaks)"
+Write-Host "  - SimpleDNSItem.ServeStale              : true"
+Write-Host "  - SimpleDNSItem.ParallelQuery           : $([bool]$EnableParallelQuery) (default false)"
 Write-Host "  - SimpleDNSItem.GlobalFakeIp            : false"
 if ($UltraFastFakeIP) {
     Write-Host "  - SimpleDNSItem.FakeIP                  : true (overseas-only FakeIP)"
@@ -290,7 +291,7 @@ $staged = @{}
 $pinnedTag = ""
 
 try {
-    # Phase 1: Stage & SHA-256 verify BOTH .dat files BEFORE closing v2rayN (keeps active proxy alive!)
+    # Phase 1: Pre-download & SHA-256 verify BOTH .dat files while active proxy is still online
     if (-not $SkipGeoDownload) {
         Write-Info "Pre-downloading & SHA-256 verifying BOTH geoip.dat & geosite.dat while proxy is still active..."
         New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
@@ -316,21 +317,21 @@ try {
         } catch {
             $staged.Clear()
             Write-Warn "Geo file pre-download skipped (existing .dat files will be kept untouched): $($_.Exception.Message)"
-            Write-Warn "You can still update GeoFiles inside v2rayN via Help -> Check for updates."
+            Write-Warn "IMPORTANT: Update GeoFiles inside v2rayN (Help -> Check for updates) BEFORE importing Auto-v5.0 routing!"
         }
     }
 
-    # Phase 2: Gracefully close running v2rayN so guiNConfig.json & .dat files are not locked/overwritten
+    # Phase 2: Gracefully close running v2rayN
     if (-not (Stop-V2rayNGracefully -TargetDir $targetDir)) {
         return
     }
 
-    # Phase 3: Re-read latest guiNConfig.json after clean exit, back it up, and write Auto-v4.6 settings
+    # Phase 3: Re-read latest guiNConfig.json, back it up, and write Policy v1.0 settings
     $rawJson = [System.IO.File]::ReadAllText($configPath, [System.Text.Encoding]::UTF8)
     $cfg = $rawJson | ConvertFrom-Json
 
     $routingBasic = Ensure-SubObject -Parent $cfg -Name "RoutingBasicItem"
-    Set-JsonProp -Obj $routingBasic -Name "DomainStrategy" -Value "IPIfNonMatch"
+    Set-JsonProp -Obj $routingBasic -Name "DomainStrategy" -Value "AsIs"
     Set-JsonProp -Obj $routingBasic -Name "DomainStrategy4Singbox" -Value ""
 
     $constItem = Ensure-SubObject -Parent $cfg -Name "ConstItem"
@@ -344,8 +345,10 @@ try {
     $simpleDns = Ensure-SubObject -Parent $cfg -Name "SimpleDNSItem"
     Set-JsonProp -Obj $simpleDns -Name "DirectDNS" -Value "223.5.5.5,119.29.29.29"
     Set-JsonProp -Obj $simpleDns -Name "RemoteDNS" -Value "tcp://1.1.1.1,tcp://8.8.8.8"
-    Set-JsonProp -Obj $simpleDns -Name "BootstrapDNS" -Value "223.5.5.5"
-    Set-JsonProp -Obj $simpleDns -Name "DirectExpectedIPs" -Value "geoip:cn"
+    Set-JsonProp -Obj $simpleDns -Name "BootstrapDNS" -Value "tcp://1.1.1.1"
+    Set-JsonProp -Obj $simpleDns -Name "DirectExpectedIPs" -Value ""
+    Set-JsonProp -Obj $simpleDns -Name "UseSystemHosts" -Value $false
+    Set-JsonProp -Obj $simpleDns -Name "AddCommonHosts" -Value $false
     Set-JsonProp -Obj $simpleDns -Name "BlockAAAAQuery" -Value ([bool]$BlockIPv6)
     Set-JsonProp -Obj $simpleDns -Name "ServeStale" -Value $true
     Set-JsonProp -Obj $simpleDns -Name "ParallelQuery" -Value ([bool]$EnableParallelQuery)
@@ -370,9 +373,11 @@ try {
     [System.IO.File]::WriteAllText($configPath, $updatedJson + "`n", $utf8NoBom)
     Write-Ok "Saved updated config: $configPath"
 
-    # Phase 4: Atomically swap pre-verified .dat files with rollback on failure
+    # Phase 4: Atomically swap pre-verified .dat files with COMPLETE fault-isolated rollback
     if ($staged.Count -eq $datNames.Count) {
         $backedUp = @{}
+        $overwritten = @()
+        $createdNew = @()
         foreach ($fname in $datNames) {
             $dest = Join-Path $geoDir $fname
             if (Test-Path $dest) {
@@ -383,14 +388,40 @@ try {
         }
         try {
             foreach ($fname in $datNames) {
-                Copy-Item -Path $staged[$fname] -Destination (Join-Path $geoDir $fname) -Force
+                $dest = Join-Path $geoDir $fname
+                $existedBefore = $backedUp.ContainsKey($fname)
+                Copy-Item -Path $staged[$fname] -Destination $dest -Force
+                if ($existedBefore) {
+                    $overwritten += $fname
+                } else {
+                    $createdNew += $dest
+                }
             }
             Write-Ok "Atomically updated both geoip.dat and geosite.dat from release $pinnedTag."
         } catch {
-            Write-Warn "Swap failed ($($_.Exception.Message)); rolling back previous .dat files..."
-            foreach ($fname in $backedUp.Keys) {
-                Copy-Item -Path $backedUp[$fname] -Destination (Join-Path $geoDir $fname) -Force -ErrorAction SilentlyContinue
+            Write-Warn "Swap failed ($($_.Exception.Message)); rolling back .dat files AND guiNConfig.json..."
+            foreach ($fname in $overwritten) {
+                try {
+                    Copy-Item -Path $backedUp[$fname] -Destination (Join-Path $geoDir $fname) -Force
+                } catch {
+                    Write-Warn "Could not restore ${fname}: $($_.Exception.Message)"
+                }
             }
+            foreach ($newFile in $createdNew) {
+                try {
+                    if (Test-Path $newFile) {
+                        Remove-Item -Path $newFile -Force
+                    }
+                } catch {
+                    Write-Warn "Could not remove newly created ${newFile}: $($_.Exception.Message)"
+                }
+            }
+            try {
+                Copy-Item -Path $bakPath -Destination $configPath -Force
+            } catch {
+                Write-Warn "Could not restore guiNConfig.json: $($_.Exception.Message)"
+            }
+            Write-Warn "Rollback complete: original guiNConfig.json and .dat state restored."
             throw
         }
     }
@@ -399,9 +430,9 @@ try {
 }
 
 Write-Host ""
-Write-Host "================ Done! Final Step in v2rayN ================" -ForegroundColor Green
-Write-Host "1. Re-open v2rayN;"
-Write-Host "2. Settings -> Routing Setting -> Import rulesets (top-left);"
-Write-Host "3. Enable the single unified 'Auto-v4.6' smart routing rule and click Confirm!"
-Write-Host "   (Note: GeoFiles updates only refresh .dat/.srs; re-import routing whenever version upgrades.)"
-Write-Host "============================================================" -ForegroundColor Green
+Write-Host "================ Done! Final Steps in v2rayN ================" -ForegroundColor Green
+Write-Host "1. Re-open v2rayN (prefer server IP for proxy nodes, keeping TLS SNI intact);"
+Write-Host "2. Help -> Check for updates -> Update GeoFiles (pulls geosite-cn-strict.srs & geosite-overseas-strict.srs);"
+Write-Host "3. Settings -> Routing Setting -> Import rulesets (top-left) -> Enable 'Auto-v5.0' & Confirm!"
+Write-Host "   (Policy v1.0 requires updated geosite.dat/.srs BEFORE enabling Auto-v5.0 routing.)"
+Write-Host "=============================================================" -ForegroundColor Green

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Guard against unexpected upstream shrinkage in geoip/geosite .dat and .srs outputs."""
+"""Guard against unexpected upstream shrinkage in geoip/geosite .dat and Policy v1.0 .srs outputs."""
 
 from __future__ import annotations
 
@@ -14,14 +14,14 @@ HARD_MINIMUMS = {
     "srs_geoip_count": 200,
     "srs_geosite_count": 1500,
     "geoip-cn.srs": 10_000,
+    "geosite-cn-strict.srs": 80_000,
+    "geosite-overseas-strict.srs": 80_000,
     "geosite-cn.srs": 100_000,
     "geosite-geolocation-!cn.srs": 100_000,
-    "geosite-google.srs": 1_000,
     "geosite-apple.srs": 5_000,
-    "geosite-apple-cn.srs": 500,
-    "geosite-category-ai-!cn.srs": 500,
-    "geosite-microsoft@cn.srs": 500,
-    "geosite-steam@cn.srs": 200,
+    "geosite-microsoft.srs": 5_000,
+    "geosite-google.srs": 1_000,
+    "geosite-steam.srs": 300,
 }
 
 
@@ -38,14 +38,14 @@ def collect_metrics(publish_dir: Path, srs_dir: Path) -> dict[str, int]:
         p = geoip_dir / name
         metrics[name] = p.stat().st_size if p.is_file() else 0
     for name in (
+        "geosite-cn-strict.srs",
+        "geosite-overseas-strict.srs",
         "geosite-cn.srs",
         "geosite-geolocation-!cn.srs",
-        "geosite-google.srs",
         "geosite-apple.srs",
-        "geosite-apple-cn.srs",
-        "geosite-category-ai-!cn.srs",
-        "geosite-microsoft@cn.srs",
-        "geosite-steam@cn.srs",
+        "geosite-microsoft.srs",
+        "geosite-google.srs",
+        "geosite-steam.srs",
     ):
         p = geosite_dir / name
         metrics[name] = p.stat().st_size if p.is_file() else 0
@@ -66,7 +66,6 @@ def main() -> None:
         args.write_metrics.write_text(json.dumps(cur, indent=2) + "\n", encoding="utf-8")
 
     errors: list[str] = []
-    # 1. Hard minimum floor checks
     for key, floor in HARD_MINIMUMS.items():
         val = cur.get(key, 0)
         if val < floor:
@@ -74,7 +73,6 @@ def main() -> None:
         else:
             print(f"[OK] {key}: {val} (floor >= {floor})")
 
-    # 2. Relative shrinkage check against previous manifest
     if args.prev_manifest and args.prev_manifest.is_file():
         prev_data = json.loads(args.prev_manifest.read_text(encoding="utf-8"))
         prev_metrics = prev_data.get("metrics") or {

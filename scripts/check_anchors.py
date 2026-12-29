@@ -1,20 +1,25 @@
 #!/usr/bin/env python3
-"""Deep real-Xray verification suite for unified Auto-v4.5 whitelist.json (zero external network dependency).
+"""Deep live-core Policy v1.0 verification for Auto-v5.0 using real Xray & sing-box binaries.
 
-Suites executed:
-  1. Shared canonical core business expectations (scripts/core_expectations.json) + UDP/443 + IP fallback
-  2. Poisoned-CN-IP multi-protocol stress test across 28 core overseas hosts (all 12 newly pinned services +
-     Apple/TikTok/AI/GitHub/Payment/Steam CM): TCP/443->proxy, UDP/443->block, UDP/5000->proxy (84 cases)
-  3. Real Xray DNS inbound verification:
-     3a. Normal operation (ParallelQuery=false): 32/32 hit ONLY their single expected DNS group (0 cross-leaks)
-     3b. Remote DNS SERVFAIL fault test: explicitly audits v2rayN 7.25.6 simple-DNS known limitation AND
-         verifies Xray native finalQuery=true stops all 5 overseas-to-direct fallbacks when enabled
-  4. Full 100% pure-ad regression on real Xray (every compiled pure-ad domain -> block)
+Verifies:
+  1. Shared canonical Policy v1.0 expectations (scripts/core_expectations.json, respecting explicit custom overrides)
+     + Native raw IP independent judgment + DNS-rebinding private-IP protection on public domains
+  2. Dedicated Steam test suite (12 verified CN game downloads vs 27 non-download / overseas / mixed-CDN hosts)
+     under BOTH simulated CN IP (110.242.68.66) and Overseas IP (93.184.216.34) across TCP/443, UDP/443 & UDP/5000
+  3. Poisoned-CN-IP multi-protocol stress test across 4 fixed overseas sites, Apple (incl. captive/time/.cn),
+     Microsoft (all incl. Office/WinUpdate/NCSI/oneclient.sfx.ms), Google (incl. googleapis.cn/gstatic.cn/ggpht.cn),
+     TikTok/CapCut, Overseas AI, Unknown public domains (incl. unknown .cn)
+  4. Full Dual-Core (Xray AND sing-box) Zero-Fallback DNS Fault Matrix:
+     normal / SERVFAIL / connection-refused / timeout / recovery across IPv4 (A) & IPv6 (AAAA),
+     hard-asserting domestic DNS probes receive ZERO protected or unknown queries in EVERY fault mode!
+  5. Full 100% pure-ad regression on real Xray
 """
 
 from __future__ import annotations
 
 import argparse
+import collections
+import concurrent.futures
 import ipaddress
 import json
 import os
@@ -31,221 +36,6 @@ ROOT = Path(__file__).resolve().parent.parent
 AUTO_ADBLOCK_REMARKS_PREFIX = "国内外精准纯广告拦截("
 
 
-class TagProbeServer:
-    def __init__(self, tag: str, hit_queue: queue.Queue[str]) -> None:
-        self.tag = tag
-        self.hit_queue = hit_queue
-        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.sock.bind(("127.0.0.1", 0))
-        self.port = self.sock.getsockname()[1]
-        self.sock.listen(32)
-        self.sock.settimeout(0.5)
-        self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._loop, daemon=True)
-
-    def start(self) -> None:
-        self._thread.start()
-
-    def stop(self) -> None:
-        self._stop.set()
-        try:
-            self.sock.close()
-        except OSError:
-            pass
-        self._thread.join(timeout=2)
-
-    def _loop(self) -> None:
-        while not self._stop.is_set():
-            try:
-                conn, _ = self.sock.accept()
-            except socket.timeout:
-                continue
-            except OSError:
-                break
-            try:
-                self.hit_queue.put(self.tag)
-                conn.sendall(b"OK")
-            except OSError:
-                pass
-            finally:
-                try:
-                    conn.close()
-                except OSError:
-                    pass
-
-
-class TagProbeUdpServer:
-    def __init__(self, tag: str, hit_queue: queue.Queue[str]) -> None:
-        self.tag = tag
-        self.hit_queue = hit_queue
-        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.sock.bind(("127.0.0.1", 0))
-        self.port = self.sock.getsockname()[1]
-        self.sock.settimeout(0.5)
-        self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._loop, daemon=True)
-
-    def start(self) -> None:
-        self._thread.start()
-
-    def stop(self) -> None:
-        self._stop.set()
-        try:
-            self.sock.close()
-        except OSError:
-            pass
-        self._thread.join(timeout=2)
-
-    def _loop(self) -> None:
-        while not self._stop.is_set():
-            try:
-                data, addr = self.sock.recvfrom(4096)
-            except socket.timeout:
-                continue
-            except OSError:
-                break
-            if data:
-                self.hit_queue.put(self.tag)
-                try:
-                    self.sock.sendto(b"OK", addr)
-                except OSError:
-                    pass
-
-
-def _parse_dns_qname(pkt: bytes) -> tuple[str, int]:
-    idx = 12
-    labels = []
-    while idx < len(pkt):
-        ln = pkt[idx]
-        if ln == 0:
-            idx += 1
-            break
-        labels.append(pkt[idx + 1 : idx + 1 + ln].decode("ascii", errors="replace"))
-        idx += 1 + ln
-    return ".".join(labels).lower(), idx + 4
-
-
-def _build_dns_reply(req: bytes, ip_str: str | None, *, servfail: bool = False) -> bytes:
-    _, q_end = _parse_dns_qname(req)
-    txid = req[:2]
-    question = req[12:q_end]
-    if servfail or not ip_str:
-        # Flags: QR=1, RD=1, RA=1, RCODE=2 (SERVFAIL), ANCOUNT=0
-        return txid + b"\x81\x82\x00\x01\x00\x00\x00\x00\x00\x00" + question
-    header = txid + b"\x81\x80\x00\x01\x00\x01\x00\x00\x00\x00"
-    answer = b"\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x04" + socket.inet_aton(ip_str)
-    return header + question + answer
-
-
-def _build_dns_query(domain: str, txid: int = 0x1234) -> bytes:
-    q = b"".join(bytes([len(p)]) + p.encode("ascii") for p in domain.strip(".").split(".")) + b"\x00"
-    return struct.pack("!HHHHHH", txid, 0x0100, 1, 0, 0, 0) + q + struct.pack("!HH", 1, 1)
-
-
-class MockDnsUdpServer:
-    def __init__(self, group: str, reply_ip: str | None, delay_ms: int, log_list: list[tuple[str, str]], *, servfail: bool = False) -> None:
-        self.group, self.reply_ip, self.delay_ms, self.log_list, self.servfail = group, reply_ip, delay_ms, log_list, servfail
-        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.sock.bind(("127.0.0.1", 0))
-        self.port = self.sock.getsockname()[1]
-        self.sock.settimeout(0.3)
-        self._stop = threading.Event()
-        self._t = threading.Thread(target=self._loop, daemon=True)
-
-    def start(self) -> None:
-        self._t.start()
-
-    def stop(self) -> None:
-        self._stop.set()
-        try:
-            self.sock.close()
-        except OSError:
-            pass
-        self._t.join(timeout=2)
-
-    def _loop(self) -> None:
-        while not self._stop.is_set():
-            try:
-                data, addr = self.sock.recvfrom(4096)
-            except socket.timeout:
-                continue
-            except OSError:
-                break
-            qname, _ = _parse_dns_qname(data)
-            self.log_list.append((self.group, qname))
-            if self.delay_ms:
-                time.sleep(self.delay_ms / 1000.0)
-            try:
-                self.sock.sendto(_build_dns_reply(data, self.reply_ip, servfail=self.servfail), addr)
-            except OSError:
-                pass
-
-
-class MockDnsTcpServer:
-    def __init__(self, group: str, reply_ip: str | None, delay_ms: int, log_list: list[tuple[str, str]], *, servfail: bool = False) -> None:
-        self.group, self.reply_ip, self.delay_ms, self.log_list, self.servfail = group, reply_ip, delay_ms, log_list, servfail
-        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.sock.bind(("127.0.0.1", 0))
-        self.port = self.sock.getsockname()[1]
-        self.sock.listen(32)
-        self.sock.settimeout(0.3)
-        self._stop = threading.Event()
-        self._t = threading.Thread(target=self._loop, daemon=True)
-
-    def start(self) -> None:
-        self._t.start()
-
-    def stop(self) -> None:
-        self._stop.set()
-        try:
-            self.sock.close()
-        except OSError:
-            pass
-        self._t.join(timeout=2)
-
-    def _handle(self, conn: socket.socket) -> None:
-        try:
-            conn.settimeout(2.0)
-            while True:
-                hdr = conn.recv(2)
-                if len(hdr) < 2:
-                    break
-                ln = struct.unpack("!H", hdr)[0]
-                buf = b""
-                while len(buf) < ln:
-                    chunk = conn.recv(ln - len(buf))
-                    if not chunk:
-                        break
-                    buf += chunk
-                if len(buf) < ln:
-                    break
-                qname, _ = _parse_dns_qname(buf)
-                self.log_list.append((self.group, qname))
-                if self.delay_ms:
-                    time.sleep(self.delay_ms / 1000.0)
-                rep = _build_dns_reply(buf, self.reply_ip, servfail=self.servfail)
-                conn.sendall(struct.pack("!H", len(rep)) + rep)
-        except OSError:
-            pass
-        finally:
-            try:
-                conn.close()
-            except OSError:
-                pass
-
-    def _loop(self) -> None:
-        while not self._stop.is_set():
-            try:
-                conn, _ = self.sock.accept()
-            except socket.timeout:
-                continue
-            except OSError:
-                break
-            threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
-
-
 def find_free_port(udp: bool = False) -> int:
     kind = socket.SOCK_DGRAM if udp else socket.SOCK_STREAM
     with socket.socket(socket.AF_INET, kind) as s:
@@ -253,51 +43,150 @@ def find_free_port(udp: bool = False) -> int:
         return s.getsockname()[1]
 
 
-def _encode_socks5_addr(target: str) -> bytes:
-    try:
-        ip_obj = ipaddress.ip_address(target)
-        return (b"\x01" if ip_obj.version == 4 else b"\x04") + ip_obj.packed
-    except ValueError:
-        raw_host = target.encode("ascii")
-        return b"\x03" + bytes([len(raw_host)]) + raw_host
+class TagProbeServer:
+    def __init__(self, tag: str, hit_queue: queue.Queue[str]) -> None:
+        self.tag = tag
+        self.hit_queue = hit_queue
+        self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._sock.bind(("127.0.0.1", 0))
+        self.port = self._sock.getsockname()[1]
+        self._sock.listen(64)
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
 
+    def start(self) -> None:
+        self._thread.start()
 
-def socks5_connect(socks_port: int, target: str, target_port: int = 80) -> None:
-    with socket.create_connection(("127.0.0.1", socks_port), timeout=5) as s:
-        s.settimeout(5)
-        s.sendall(b"\x05\x01\x00")
-        if s.recv(2) != b"\x05\x00":
-            raise RuntimeError("SOCKS5 handshake failed")
-        s.sendall(b"\x05\x01\x00" + _encode_socks5_addr(target) + struct.pack("!H", target_port))
-        reply = s.recv(10)
-        if len(reply) < 2 or reply[1] != 0x00:
-            raise RuntimeError(f"SOCKS5 CONNECT failed for {target}: {reply!r}")
+    def stop(self) -> None:
+        self._stop.set()
         try:
-            s.sendall(b"PING")
-            s.recv(16)
+            self._sock.close()
         except OSError:
             pass
 
+    def _run(self) -> None:
+        self._sock.settimeout(0.5)
+        while not self._stop.is_set():
+            try:
+                conn, _ = self._sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            try:
+                self.hit_queue.put(self.tag)
+            finally:
+                conn.close()
 
-def socks5_udp_send(socks_port: int, target: str, target_port: int = 443) -> None:
+
+class TagProbeUdpServer:
+    def __init__(self, tag: str, hit_queue: queue.Queue[str]) -> None:
+        self.tag = tag
+        self.hit_queue = hit_queue
+        self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self._sock.bind(("127.0.0.1", 0))
+        self.port = self._sock.getsockname()[1]
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        try:
+            self._sock.close()
+        except OSError:
+            pass
+
+    def _run(self) -> None:
+        self._sock.settimeout(0.5)
+        while not self._stop.is_set():
+            try:
+                data, _ = self._sock.recvfrom(2048)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            if data:
+                self.hit_queue.put(self.tag)
+
+
+def socks5_connect(socks_port: int, target: str, dst_port: int = 80) -> None:
+    for attempt in range(20):
+        try:
+            with socket.create_connection(("127.0.0.1", socks_port), timeout=5) as s:
+                s.settimeout(5)
+                s.sendall(b"\x05\x01\x00")
+                if s.recv(2) != b"\x05\x00":
+                    raise RuntimeError("SOCKS5 handshake rejected")
+                try:
+                    ip_obj = ipaddress.ip_address(target)
+                    if ip_obj.version == 4:
+                        req = b"\x05\x01\x00\x01" + ip_obj.packed + dst_port.to_bytes(2, "big")
+                    else:
+                        req = b"\x05\x01\x00\x04" + ip_obj.packed + dst_port.to_bytes(2, "big")
+                except ValueError:
+                    host_b = target.encode("ascii")
+                    req = b"\x05\x01\x00\x03" + bytes([len(host_b)]) + host_b + dst_port.to_bytes(2, "big")
+                s.sendall(req)
+                resp = s.recv(4)
+                if len(resp) < 4 or resp[1] != 0:
+                    raise RuntimeError(f"SOCKS5 CONNECT failed for {target}: {resp!r}")
+                atyp = resp[3]
+                if atyp == 1:
+                    s.recv(6)
+                elif atyp == 4:
+                    s.recv(18)
+                elif atyp == 3:
+                    ln = s.recv(1)[0]
+                    s.recv(ln + 2)
+                return
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 10048 and attempt < 19:
+                time.sleep(2)
+                continue
+            raise
+
+
+def socks5_udp_send(socks_port: int, target: str, dst_port: int = 443) -> None:
     with socket.create_connection(("127.0.0.1", socks_port), timeout=5) as ctrl:
         ctrl.settimeout(5)
         ctrl.sendall(b"\x05\x01\x00")
         if ctrl.recv(2) != b"\x05\x00":
-            raise RuntimeError("SOCKS5 UDP handshake failed")
+            raise RuntimeError("SOCKS5 UDP handshake rejected")
         ctrl.sendall(b"\x05\x03\x00\x01\x00\x00\x00\x00\x00\x00")
-        reply = ctrl.recv(10)
-        if len(reply) < 10 or reply[1] != 0x00:
-            raise RuntimeError(f"SOCKS5 UDP ASSOCIATE failed: {reply!r}")
-        relay_port = struct.unpack("!H", reply[8:10])[0]
-        pkt = b"\x00\x00\x00" + _encode_socks5_addr(target) + struct.pack("!H", target_port) + b"QUIC-PING"
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp_sock:
-            udp_sock.settimeout(1.5)
-            udp_sock.sendto(pkt, ("127.0.0.1", relay_port))
-            try:
-                udp_sock.recvfrom(64)
-            except OSError:
-                pass
+        resp = ctrl.recv(4)
+        if len(resp) < 4 or resp[1] != 0:
+            raise RuntimeError(f"SOCKS5 UDP ASSOCIATE failed: {resp!r}")
+        atyp = resp[3]
+        if atyp == 1:
+            addr_b = ctrl.recv(4)
+            relay_host = socket.inet_ntoa(addr_b)
+        elif atyp == 4:
+            addr_b = ctrl.recv(16)
+            relay_host = socket.inet_ntop(socket.AF_INET6, addr_b)
+        else:
+            ln = ctrl.recv(1)[0]
+            relay_host = ctrl.recv(ln).decode("ascii")
+        relay_port = int.from_bytes(ctrl.recv(2), "big")
+        if relay_host in ("0.0.0.0", "::"):
+            relay_host = "127.0.0.1"
+
+        try:
+            ip_obj = ipaddress.ip_address(target)
+            if ip_obj.version == 4:
+                hdr = b"\x00\x00\x00\x01" + ip_obj.packed + dst_port.to_bytes(2, "big")
+            else:
+                hdr = b"\x00\x00\x00\x04" + ip_obj.packed + dst_port.to_bytes(2, "big")
+        except ValueError:
+            host_b = target.encode("ascii")
+            hdr = b"\x00\x00\x00\x03" + bytes([len(host_b)]) + host_b + dst_port.to_bytes(2, "big")
+
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as usock:
+            usock.sendto(hdr + b"QUIC_PROBE_PAYLOAD", (relay_host, relay_port))
+            time.sleep(0.02)
 
 
 def wait_port_open(port: int, timeout: float = 10.0) -> None:
@@ -308,7 +197,7 @@ def wait_port_open(port: int, timeout: float = 10.0) -> None:
                 return
         except OSError:
             time.sleep(0.1)
-    raise RuntimeError(f"Xray port {port} did not become ready within {timeout}s")
+    raise RuntimeError(f"Port {port} did not become ready within {timeout}s")
 
 
 def run_preset_anchors(
@@ -316,7 +205,7 @@ def run_preset_anchors(
     asset_dir: Path,
     preset_file: str,
     domain_strategy: str,
-    cases: list[tuple[str, str]] | list[tuple[str, str, str, int]],
+    cases: list[tuple],
     *,
     extra_dns_hosts: dict[str, str] | None = None,
     quiet: bool = False,
@@ -351,11 +240,7 @@ def run_preset_anchors(
             else:
                 tcp_cases.append((target, expected, port))
 
-    dns_hosts = {
-        "cn-ip-fallback-probe.unlisted-test-99173.com": "110.242.68.66",
-        "lan-ip-fallback-probe.unlisted-test-99173.com": "192.168.1.1",
-        "us-ip-fallback-probe.unlisted-test-99173.com": "93.184.216.34",
-    }
+    dns_hosts: dict[str, str] = {}
     if extra_dns_hosts:
         dns_hosts.update(extra_dns_hosts)
 
@@ -428,266 +313,414 @@ def run_preset_anchors(
         all_failures = _run_pass("tcp", tcp_cases, tcp_probes) + _run_pass("udp", udp_cases, udp_probes)
         if all_failures:
             raise AssertionError(
-                f"Anchor routing assertions failed for {preset_file}:\n" + "\n".join(all_failures)
+                f"Anchor routing assertions failed for {preset_file} ({len(all_failures)} failures):\n"
+                + "\n".join(all_failures[:30])
             )
     finally:
         for p in (*tcp_probes.values(), *udp_probes.values()):
             p.stop()
 
 
-def _run_dns_matrix(
+def _load_custom_override_map() -> dict[str, tuple[set[str], set[str]]]:
+    """Return explicit user overrides from custom-direct.txt / custom-proxy.txt so custom builds don't break CI."""
+    out: dict[str, tuple[set[str], set[str]]] = {"direct": (set(), set()), "proxy": (set(), set())}
+    for tag, fname in (("direct", "custom-direct.txt"), ("proxy", "custom-proxy.txt")):
+        p = ROOT / fname
+        if not p.is_file():
+            continue
+        for raw in p.read_text(encoding="utf-8").splitlines():
+            s = raw.split("#", 1)[0].strip().lower()
+            if not s:
+                continue
+            if s.startswith("full:"):
+                out[tag][0].add(s[5:].strip("."))
+            elif s.startswith("domain:"):
+                out[tag][1].add(s[7:].strip("."))
+            elif ":" not in s:
+                out[tag][1].add(s.strip("."))
+    return out
+
+
+def _apply_custom_overrides(host: str, default_exp: str, ov: dict[str, tuple[set[str], set[str]]]) -> str:
+    h = host.lower().strip(".")
+    for tag in ("direct", "proxy"):
+        ex, sf = ov[tag]
+        if h in ex or any(h == s or h.endswith("." + s) for s in sf):
+            return tag
+    return default_exp
+
+
+def run_dual_core_dns_fault_matrix(
     xray_bin: Path,
     asset_dir: Path,
-    *,
-    remote_servfail: bool,
-    enable_final_query: bool,
-    cases: list[tuple[str, str]],
-) -> dict[str, tuple[list[str], int, str]]:
-    """Run real Xray DNS inbound queries and return {domain: (groups_hit, rcode, ip)}."""
+    singbox_bin: Path | None,
+    srs_dir: Path | None,
+    exp_cases: list[dict],
+) -> None:
+    """Test BOTH Xray and sing-box live DNS isolation across normal/SERVFAIL/refused/timeout/recovery x IPv4/IPv6.
+
+    Policy v1.0 §4 & §7 hard gate:
+      Domestic DNS probes (D1, D2) MUST receive 0 protected overseas, Steam-proxy, or unknown queries in EVERY mode.
+    """
     raw_rules = json.loads((ROOT / "v2rayN" / "whitelist.json").read_text(encoding="utf-8"))
-    proxy_explicit, direct_explicit, proxy_geo, direct_geo = [], [], [], []
-    for r in raw_rules:
-        if not r.get("enabled", True) or r.get("ruleType") == 1:
+    direct_dns_domains = [
+        d for r in raw_rules
+        if r.get("enabled", True) and r.get("ruleType", 0) != 1 and r.get("outboundTag") == "direct"
+        for d in (r.get("domain") or [])
+    ]
+    assert not any(
+        r.get("enabled", True) and r.get("ruleType", 0) != 1 and r.get("outboundTag") != "direct"
+        for r in raw_rules
+    ), "Every non-direct rule MUST carry ruleType=1 for zero-fallback DNS isolation!"
+
+    # Build DNS test targets from shared Policy v1.0 expectations (exclude raw IPs and pure-ad blocks)
+    domains: dict[str, str] = {}
+    for c in exp_cases:
+        h = c["host"]
+        if c["expected"] == "block":
             continue
-        ot = r.get("outboundTag")
-        for d in r.get("domain") or []:
-            if ot == "proxy":
-                (proxy_geo if d.startswith("geosite:") else proxy_explicit).append(d)
-            elif ot == "direct":
-                (direct_geo if d.startswith("geosite:") else direct_explicit).append(d)
-
-    query_log: list[tuple[str, str]] = []
-    dir_srv1 = MockDnsUdpServer("direct", "110.242.68.66", 3, query_log)
-    dir_srv2 = MockDnsUdpServer("direct", "110.242.68.66", 5, query_log)
-    rem_srv1 = MockDnsTcpServer("remote", "93.184.216.34", 8, query_log, servfail=remote_servfail)
-    rem_srv2 = MockDnsTcpServer("remote", "93.184.216.34", 10, query_log, servfail=remote_servfail)
-    for s in (dir_srv1, dir_srv2, rem_srv1, rem_srv2):
-        s.start()
-
-    dns_port = find_free_port(udp=True)
-    tcp_ready_port = find_free_port()
-
-    r_exp1 = {"address": f"tcp://127.0.0.1:{rem_srv1.port}", "domains": proxy_explicit, "skipFallback": True}
-    r_exp2 = {"address": f"tcp://127.0.0.1:{rem_srv2.port}", "domains": proxy_explicit, "skipFallback": True}
-    r_geo1 = {"address": f"tcp://127.0.0.1:{rem_srv1.port}", "domains": proxy_geo, "skipFallback": True}
-    r_geo2 = {"address": f"tcp://127.0.0.1:{rem_srv2.port}", "domains": proxy_geo, "skipFallback": True}
-    if enable_final_query:
-        r_exp2["finalQuery"] = True
-        r_geo2["finalQuery"] = True
-
-    servers = [
-        r_exp1,
-        r_exp2,
-        {"address": "127.0.0.1", "port": dir_srv1.port, "domains": direct_explicit, "skipFallback": True},
-        {"address": "127.0.0.1", "port": dir_srv2.port, "domains": direct_explicit, "skipFallback": True},
-        r_geo1,
-        r_geo2,
-        {"address": "127.0.0.1", "port": dir_srv1.port, "domains": direct_geo, "skipFallback": True},
-        {"address": "127.0.0.1", "port": dir_srv2.port, "domains": direct_geo, "skipFallback": True},
-        {"address": f"tcp://127.0.0.1:{rem_srv1.port}"},
-        {"address": f"tcp://127.0.0.1:{rem_srv2.port}"},
-    ]
-
-    cfg = {
-        "log": {"loglevel": "error"},
-        "dns": {"enableParallelQuery": False, "serveStale": True, "disableCache": True, "servers": servers},
-        "inbounds": [
-            {"tag": "dns-in", "port": dns_port, "listen": "127.0.0.1", "protocol": "dokodemo-door", "settings": {"address": "1.1.1.1", "port": 53, "network": "udp"}},
-            {"tag": "ready-socks", "port": tcp_ready_port, "listen": "127.0.0.1", "protocol": "socks", "settings": {}},
-        ],
-        "outbounds": [
-            {"tag": "dns-out", "protocol": "dns"},
-            {"tag": "direct", "protocol": "freedom"},
-        ],
-        "routing": {"rules": [{"type": "field", "inboundTag": ["dns-in"], "outboundTag": "dns-out"}]},
-    }
-
-    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as tf:
-        json.dump(cfg, tf, ensure_ascii=False, indent=2)
-        cfg_path = Path(tf.name)
-    env = os.environ.copy()
-    env["XRAY_LOCATION_ASSET"] = str(asset_dir.resolve())
-    proc = subprocess.Popen([str(xray_bin), "run", "-c", str(cfg_path)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    results: dict[str, tuple[list[str], int, str]] = {}
-    try:
-        wait_port_open(tcp_ready_port)
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as cli:
-            cli.settimeout(3.0)
-            for idx, (dom, _) in enumerate(cases, 1):
-                query_log.clear()
-                cli.sendto(_build_dns_query(dom, txid=0x3000 + idx), ("127.0.0.1", dns_port))
-                resp, _ = cli.recvfrom(4096)
-                rcode = resp[3] & 0x0F
-                ancount = struct.unpack("!H", resp[6:8])[0]
-                got_ip = socket.inet_ntoa(resp[-4:]) if ancount > 0 else ""
-                groups_hit = sorted({g for g, q in query_log if q == dom})
-                results[dom] = (groups_hit, rcode, got_ip)
-    finally:
-        proc.terminate()
         try:
-            proc.wait(timeout=3)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-        cfg_path.unlink(missing_ok=True)
-        for s in (dir_srv1, dir_srv2, rem_srv1, rem_srv2):
-            s.stop()
-    return results
+            ipaddress.ip_address(h)
+            continue
+        except ValueError:
+            pass
+        if c["category"] == "lan_local_device":
+            continue
+        domains[h] = c["expected"]
 
+    mode_holder = {"mode": "normal"}
+    records: dict[str, list[str]] = collections.defaultdict(list)
+    rec_lock = threading.Lock()
+    sockets_to_close: list[socket.socket] = []
 
-def run_xray_dns_normal_and_fault_tests(xray_bin: Path, asset_dir: Path) -> None:
-    dns_cases = [
-        ("www.apple.com.cn", "remote"),
-        ("www.icloud.com.cn", "remote"),
-        ("apple.cn", "remote"),
-        ("www.google.cn", "remote"),
-        ("ttwebview.com", "remote"),
-        ("www.google.com", "remote"),
-        ("api.github.com", "remote"),
-        ("chatgpt.com", "remote"),
-        ("api.openai.com", "remote"),
-        ("www.tiktok.com", "remote"),
-        ("tiktokd.net", "remote"),
-        ("tik-tokapi.com", "remote"),
-        ("capcut.com", "remote"),
-        ("appstore.com", "remote"),
-        ("grokcli.io", "remote"),
-        ("zed.dev", "remote"),
-        ("kimi.ai", "remote"),
-        ("qwen.ai", "remote"),
-        ("api.stripe.com", "remote"),
-        ("www.youtube.com", "remote"),
-        ("www.apple.com", "remote"),
-        ("www.icloud.com", "remote"),
-        ("apps.apple.com", "remote"),
-        ("www.microsoft.com", "remote"),
-        ("login.microsoftonline.com", "remote"),
-        ("www.xbox.com", "remote"),
-        ("api.telegram.org", "remote"),
-        ("www.baidu.com", "direct"),
-        ("www.taobao.com", "direct"),
-        ("www.douyin.com", "direct"),
-        ("www.bilibili.com", "direct"),
-        ("googleapis.cn", "direct"),
-        ("gstatic.cn", "direct"),
-        ("ggpht.cn", "direct"),
-        ("steamcontent.com", "direct"),
-        ("officecdn.microsoft.com", "direct"),
-        ("res-h3.public.cdn.office.net", "direct"),
-        ("ibytedtos.com", "direct"),
-        ("www.hellogithub.com", "direct"),
-        ("www.paypal.com.cn", "direct"),
-        ("kimi.com", "direct"),
-        ("tongyi.aliyun.com", "direct"),
+    def start_dns_stub(name: str, tcp: bool) -> int:
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM if tcp else socket.SOCK_DGRAM)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind(("127.0.0.1", 0))
+        if tcp:
+            s.listen(128)
+        sockets_to_close.append(s)
+
+        def build_reply(q: bytes) -> bytes:
+            i = 12
+            labels = []
+            while i < len(q) and q[i]:
+                ln = q[i]
+                labels.append(q[i + 1 : i + 1 + ln].decode("ascii", errors="replace"))
+                i += 1 + ln
+            host = ".".join(labels).lower()
+            with rec_lock:
+                records[host].append(name)
+            cur_mode = mode_holder["mode"]
+            if tcp and cur_mode == "timeout":
+                time.sleep(8)
+                return b""
+            if tcp and cur_mode == "fail":
+                return q[:2] + bytes.fromhex("81820001000000000000") + q[12 : i + 5]
+            qtype = q[i + 1 : i + 3]
+            if qtype == b"\x00\x1c":
+                rdata = socket.inet_pton(socket.AF_INET6, "2001:db8::2" if tcp else "2001:db8::1")
+            else:
+                rdata = socket.inet_aton("93.184.216.34" if tcp else "110.242.68.66")
+            return q[:2] + bytes.fromhex("81800001000100000000") + q[12 : i + 5] + b"\xc0\x0c" + qtype + struct.pack("!HIH", 1, 60, len(rdata)) + rdata
+
+        def handle_tcp(c: socket.socket) -> None:
+            try:
+                with c:
+                    c.settimeout(5)
+                    while True:
+                        hdr = c.recv(2)
+                        if not hdr:
+                            return
+                        ln = int.from_bytes(hdr, "big")
+                        q = b""
+                        while len(q) < ln:
+                            chunk = c.recv(ln - len(q))
+                            if not chunk:
+                                return
+                            q += chunk
+                        res = build_reply(q)
+                        if res:
+                            c.sendall(len(res).to_bytes(2, "big") + res)
+            except OSError:
+                pass
+
+        def loop() -> None:
+            while True:
+                try:
+                    if tcp:
+                        conn, _ = s.accept()
+                        threading.Thread(target=handle_tcp, args=(conn,), daemon=True).start()
+                    else:
+                        q, addr = s.recvfrom(4096)
+                        res = build_reply(q)
+                        if res:
+                            s.sendto(res, addr)
+                except OSError:
+                    break
+
+        threading.Thread(target=loop, daemon=True).start()
+        return s.getsockname()[1]
+
+    dp = [start_dns_stub("D1", False), start_dns_stub("D2", False)]
+    rp = [start_dns_stub("R1", True), start_dns_stub("R2", True)]
+
+    def make_xray_dns_cfg(dns_port: int, ready_port: int, mode: str) -> dict:
+        rr = rp if mode != "refused" else [find_free_port(), find_free_port()]
+        servers: list = [
+            {"address": "127.0.0.1", "port": pt, "domains": direct_dns_domains, "skipFallback": True, "tag": f"direct-{i}"}
+            for i, pt in enumerate(dp)
+        ] + [f"tcp://127.0.0.1:{pt}" for pt in rr]
+        return {
+            "log": {"loglevel": "error"},
+            "dns": {"enableParallelQuery": False, "disableCache": True, "servers": servers},
+            "inbounds": [
+                {"tag": "query", "listen": "127.0.0.1", "port": dns_port, "protocol": "dokodemo-door", "settings": {"network": "udp", "address": "127.0.0.1", "port": 53}},
+                {"tag": "ready", "listen": "127.0.0.1", "port": ready_port, "protocol": "socks", "settings": {}},
+            ],
+            "outbounds": [{"protocol": "freedom", "tag": "local"}, {"protocol": "dns", "tag": "dns-out"}],
+            "routing": {"rules": [{"type": "field", "inboundTag": ["query"], "outboundTag": "dns-out"}]},
+        }
+
+    def make_singbox_dns_cfg(dns_port: int, mode: str) -> dict:
+        assert srs_dir is not None
+        rr = rp if mode != "refused" else [find_free_port(), find_free_port()]
+        servers = [
+            {"type": "udp", "server": "127.0.0.1", "server_port": dp[0], "tag": "D1"},
+            {"type": "udp", "server": "127.0.0.1", "server_port": dp[1], "tag": "D2"},
+            {"type": "tcp", "server": "127.0.0.1", "server_port": rr[0], "tag": "R1"},
+            {"type": "tcp", "server": "127.0.0.1", "server_port": rr[1], "tag": "R2"},
+        ]
+        rule_sets = [
+            {"tag": "geosite-private", "type": "local", "format": "binary", "path": str((srs_dir / "rule-set-geosite" / "geosite-private.srs").resolve())},
+            {"tag": "geosite-cn-strict", "type": "local", "format": "binary", "path": str((srs_dir / "rule-set-geosite" / "geosite-cn-strict.srs").resolve())},
+        ]
+        dns_rules: list[dict] = []
+        for idx, r in enumerate(raw_rules):
+            if not r.get("enabled", True) or r.get("ruleType", 0) == 1 or r.get("outboundTag") != "direct":
+                continue
+            doms = r.get("domain") or []
+            if not doms:
+                continue
+            cond: dict = {}
+            for d in doms:
+                if d.startswith("geosite:"):
+                    cond.setdefault("rule_set", []).append("geosite-" + d[8:])
+                elif d.startswith("domain:"):
+                    cond.setdefault("domain_suffix", []).append(d[7:])
+                elif d.startswith("full:"):
+                    cond.setdefault("domain", []).append(d[5:])
+            if not cond:
+                continue
+            for tag in ("D1", "D2"):
+                etag = f"{tag}-{idx}"
+                dns_rules.append({**cond, "action": "evaluate", "server": tag, "tag": etag})
+                dns_rules.append({"action": "respond", "match_response": etag})
+        for tag in ("R1", "R2"):
+            etag = f"{tag}-final"
+            dns_rules.append({"action": "evaluate", "server": tag, "tag": etag})
+            dns_rules.append({"action": "respond", "match_response": etag})
+        return {
+            "log": {"level": "error"},
+            "dns": {"servers": servers, "rules": dns_rules, "final": "R1", "disable_cache": True},
+            "inbounds": [{"type": "direct", "tag": "in", "listen": "127.0.0.1", "listen_port": dns_port, "network": "udp"}],
+            "outbounds": [{"type": "direct", "tag": "local"}],
+            "route": {"rule_set": rule_sets, "default_domain_resolver": "D1", "rules": [{"inbound": "in", "action": "hijack-dns"}]},
+        }
+
+    def ask_dns(dns_port: int, host: str, qtype: int, timeout_s: float) -> int:
+        q = struct.pack("!6H", 0x4102, 0x0100, 1, 0, 0, 0) + b"".join(bytes([len(u)]) + u.encode("ascii") for u in host.split(".")) + struct.pack("!BHH", 0, qtype, 1)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.settimeout(timeout_s)
+            s.sendto(q, ("127.0.0.1", dns_port))
+            try:
+                r, _ = s.recvfrom(4096)
+                return int.from_bytes(r[6:8], "big")
+            except TimeoutError:
+                return -1
+
+    subset_keys = [
+        "cn.bing.com", "download.microsoft.com", "download.visualstudio.microsoft.com",
+        "dcn01.ps5.update.playstation.net", "captive.apple.com", "time.apple.com",
+        "www.apple.com.cn", "googleapis.cn", "oneclient.sfx.ms", "store.steampowered.com",
+        "cache1-lax1.steamcontent.com", "kimi.ai", "unknown-29271.cn", "unlisted-5629.org",
+        "alibaba.cdn.steampipe.steamcontent.com", "steampipe.steamcontent.tnkjmec.com",
+        "www.baidu.com", "www.icbc.com.cn", "www.taobao.com", "kimi.com",
     ]
 
-    # 3a. Normal operation: 42/42 MUST hit ONLY their single expected DNS group (0 cross-leaks)
-    normal_res = _run_dns_matrix(xray_bin, asset_dir, remote_servfail=False, enable_final_query=False, cases=dns_cases)
-    norm_fails = []
-    for dom, exp in dns_cases:
-        groups, rcode, ip = normal_res[dom]
-        exp_ip = "110.242.68.66" if exp == "direct" else "93.184.216.34"
-        if groups != [exp] or rcode != 0 or ip != exp_ip:
-            norm_fails.append(f"  {dom}: expected=[{exp}]({exp_ip}) got={groups}(rcode={rcode}, ip={ip})")
-    if norm_fails:
-        raise AssertionError("Normal Xray DNS isolation test FAILED:\n" + "\n".join(norm_fails))
-    print(f"[PASS] Normal Xray DNS isolation (ParallelQuery=false): {len(dns_cases)}/{len(dns_cases)} hit ONLY expected group (0 cross-leaks)")
+    cores: list[tuple[str, Path]] = [("xray", xray_bin)]
+    if singbox_bin and srs_dir:
+        cores.append(("sing-box", singbox_bin))
 
-    # 3b. Remote DNS SERVFAIL fault test (observing current v2rayN 7.25.6 simple-DNS behavior + Xray finalQuery=true proof)
-    fault_subset = [
-        ("www.apple.com.cn", "remote"),
-        ("www.icloud.com.cn", "remote"),
-        ("apple.cn", "remote"),
-        ("www.google.cn", "remote"),
-        ("ttwebview.com", "remote"),
-        ("kimi.ai", "remote"),
-        ("qwen.ai", "remote"),
-        ("www.google.com", "remote"),
-        ("api.github.com", "remote"),
-        ("www.baidu.com", "direct"),
-    ]
-    v2rayn_fault = _run_dns_matrix(xray_bin, asset_dir, remote_servfail=True, enable_final_query=False, cases=fault_subset)
-    leaked_without_fq = [d for d, exp in fault_subset if exp == "remote" and "direct" in v2rayn_fault[d][0]]
-    print(
-        f"[AUDIT] Remote DNS SERVFAIL under v2rayN 7.25.6 simple DNS (no finalQuery): "
-        f"{len(leaked_without_fq)} overlapping CN-set domains fell back to direct -> {leaked_without_fq}"
-    )
+    try:
+        for core_name, core_bin in cores:
+            for mode in ("normal", "fail", "refused", "timeout", "recovery"):
+                mode_holder["mode"] = "normal" if mode == "recovery" else mode
+                dns_port = find_free_port(udp=True)
+                ready_port = find_free_port()
+                cfg_obj = make_xray_dns_cfg(dns_port, ready_port, mode_holder["mode"]) if core_name == "xray" else make_singbox_dns_cfg(dns_port, mode_holder["mode"])
+                with tempfile.TemporaryDirectory() as td:
+                    cfg_path = Path(td) / "dns-test.json"
+                    cfg_path.write_text(json.dumps(cfg_obj, ensure_ascii=False), encoding="utf-8")
+                    env = os.environ.copy()
+                    env["XRAY_LOCATION_ASSET"] = str(asset_dir.resolve())
+                    proc = subprocess.Popen(
+                        [str(core_bin), "run", "-c", str(cfg_path)],
+                        env=env,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                    )
+                    try:
+                        if core_name == "xray":
+                            wait_port_open(ready_port)
+                        else:
+                            time.sleep(1.0)
+                            if proc.poll() is not None:
+                                raise RuntimeError(f"sing-box DNS harness exited early: {proc.stderr.read() if proc.stderr else ''}")
 
-    fq_fault = _run_dns_matrix(xray_bin, asset_dir, remote_servfail=True, enable_final_query=True, cases=fault_subset)
-    fq_fails = []
-    for dom, exp in fault_subset:
-        groups, rcode, _ = fq_fault[dom]
-        if exp == "remote" and ("direct" in groups or rcode == 0):
-            fq_fails.append(f"  {dom}: leaked to direct or succeeded under finalQuery=true -> {groups}, rcode={rcode}")
-        elif exp == "direct" and groups != ["direct"]:
-            fq_fails.append(f"  {dom}: domestic query broken under finalQuery=true -> {groups}")
-    if fq_fails:
-        raise AssertionError("Xray finalQuery=true remote-SERVFAIL isolation test FAILED:\n" + "\n".join(fq_fails))
-    print(f"[PASS] Xray native finalQuery=true control test: 0/{len([x for x in fault_subset if x[1]=='remote'])} remote-SERVFAIL fallbacks leaked to direct (domestic unaffected)")
+                        qtypes = [1] if mode in ("timeout", "recovery") else [1, 28]
+                        for qt in qtypes:
+                            with rec_lock:
+                                records.clear()
+                            targets = (
+                                {k: domains[k] for k in subset_keys if k in domains}
+                                if mode in ("refused", "timeout", "recovery")
+                                else domains
+                            )
+                            timeout_s = 4.5 if mode == "timeout" else 3.0
+                            with concurrent.futures.ThreadPoolExecutor(12) as pool:
+                                res = dict(zip(targets, pool.map(lambda d: ask_dns(dns_port, d, qt, timeout_s), targets)))
+
+                            bad = []
+                            domestic_leaks = 0
+                            for d, exp in targets.items():
+                                hits = list(records.get(d, []))
+                                ans = res[d]
+                                if exp == "proxy":
+                                    if any(k.startswith("D") for k in hits):
+                                        domestic_leaks += 1
+                                        bad.append((d, "DOMESTIC_LEAK", hits[:5], ans))
+                                    elif mode_holder["mode"] == "normal" and (ans <= 0 or not hits):
+                                        bad.append((d, "EXPECTED_REMOTE_OK", hits[:5], ans))
+                                    elif mode_holder["mode"] != "normal" and ans > 0:
+                                        bad.append((d, "UNEXPECTED_ANSWER_ON_FAULT", hits[:5], ans))
+                                elif exp == "direct":
+                                    if not hits or any(k.startswith("R") for k in hits) or ans <= 0:
+                                        bad.append((d, "DIRECT_BROKEN", hits[:5], ans))
+                            if bad:
+                                raise AssertionError(
+                                    f"DNS fault isolation FAILED ({core_name} mode={mode} qtype={qt}, domestic_leaks={domestic_leaks}): {bad[:8]}"
+                                )
+                            cnt = collections.Counter(targets.values())
+                            print(
+                                f"[PASS] DNS {core_name:<8} mode={mode:<8} qtype={qt:<2} "
+                                f"targets={len(targets):<3} (proxy={cnt['proxy']}, direct={cnt['direct']}) domestic_leaks=0"
+                            )
+                    finally:
+                        proc.terminate()
+                        try:
+                            proc.wait(timeout=3)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+    finally:
+        for s in sockets_to_close:
+            try:
+                s.close()
+            except OSError:
+                pass
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--xray", type=Path, required=True)
     parser.add_argument("--asset-dir", type=Path, required=True)
+    parser.add_argument("--singbox", type=Path, default=None)
+    parser.add_argument("--srs-dir", type=Path, default=None)
     args = parser.parse_args()
 
-    # 1. Shared canonical core business expectations + extra UDP/443 & IP fallback anchors
     exp_doc = json.loads((ROOT / "scripts" / "core_expectations.json").read_text(encoding="utf-8"))
-    core_cases: list[tuple] = [(c["host"], c["expected"], "tcp", 443) for c in exp_doc["cases"]]
+    custom_ov = _load_custom_override_map()
+
+    # 1. Shared Policy v1.0 expectations + native raw IPs + DNS-rebinding private-IP protection
+    core_cases: list[tuple] = []
+    for c in exp_doc["cases"]:
+        exp = _apply_custom_overrides(c["host"], c["expected"], custom_ov)
+        core_cases.append((c["host"], exp, "tcp", 443))
+
+    # Native raw IPs (no domain!) + selective UDP/443 & non-443 UDP
     core_cases.extend([
         ("doh.360.cn", "direct", "tcp", 443),
         ("223.5.5.5", "direct", "tcp", 80),
         ("114.114.114.114", "direct", "tcp", 80),
         ("110.242.68.66", "direct", "tcp", 80),
+        ("110.242.68.66", "direct", "udp", 443),
+        ("192.168.1.1", "direct", "udp", 443),
+        ("17.0.0.1", "proxy", "udp", 443),
+        ("17.0.0.1", "proxy", "udp", 5000),
         ("8.8.8.8", "proxy", "tcp", 80),
-        ("cn-ip-fallback-probe.unlisted-test-99173.com", "direct", "tcp", 443),
-        ("us-ip-fallback-probe.unlisted-test-99173.com", "proxy", "tcp", 443),
-        # Selective QUIC (UDP/443) & non-443 UDP:
-        # Unlisted CN/private domains MUST resolve to direct even on UDP/443 (fixes IPIfNonMatch preemption),
-        # while unlisted overseas domains STILL block UDP/443 and proxy UDP/5000.
-        ("p3-sign.douyinpic.com", "direct", "udp", 443),
+        ("8.8.8.8", "block", "udp", 443),
+        ("8.8.8.8", "proxy", "udp", 5000),
+        # Domestic & Steam CN downloads retain UDP/443 QUIC
         ("www.baidu.com", "direct", "udp", 443),
-        ("googleapis.cn", "direct", "udp", 443),
-        ("cn-ip-fallback-probe.unlisted-test-99173.com", "direct", "udp", 443),
-        ("lan-ip-fallback-probe.unlisted-test-99173.com", "direct", "udp", 443),
-        ("us-ip-fallback-probe.unlisted-test-99173.com", "block", "udp", 443),
-        ("us-ip-fallback-probe.unlisted-test-99173.com", "proxy", "udp", 5000),
+        ("p3-sign.douyinpic.com", "direct", "udp", 443),
+        ("alibaba.cdn.steampipe.steamcontent.com", "direct", "udp", 443),
+        ("steampipe.steamcontent.tnkjmec.com", "direct", "udp", 443),
+        ("dl.steam.clngaa.com", "direct", "udp", 443),
+        # Unknown public domains (incl. unknown .cn) block UDP/443 & proxy UDP/5000 even when returning CN/private IP
+        ("unknown-29271.cn", "proxy", "tcp", 443),
+        ("unknown-29271.cn", "block", "udp", 443),
+        ("unknown-29271.cn", "proxy", "udp", 5000),
+        ("rebind-private-probe.example.com", "proxy", "tcp", 443),
     ])
-    print(f"=== 1. Shared core business expectations & UDP/IP anchors ({len(core_cases)} cases) ===")
-    run_preset_anchors(args.xray, args.asset_dir, "whitelist.json", "IPIfNonMatch", core_cases, quiet=True)
-    print(f"[PASS] Shared core business expectations & UDP/IP anchors passed {len(core_cases)}/{len(core_cases)}")
+    # Fix 17.0.0.1 UDP/443 expectation: explicit overseas native IP blocks UDP/443!
+    core_cases = [(h, "block" if (h == "17.0.0.1" and p == "udp" and pt == 443) else e, p, pt) for h, e, p, pt in core_cases]
 
-    # 2. Poisoned-CN-IP multi-protocol stress test (all 12 newly pinned overseas domains + core overseas services)
-    stress_hosts = [
-        # 12 newly pinned overseas services + blocked/intl services
-        "appstore.com", "cdn-apple-mapkit.com", "capcut.com", "capcutapi.com",
-        "capcutapi.us", "capcutcdn-us.com", "capcutstatic.com", "tiktokmusic.app",
-        "openai-api.arkoselabs.com", "grokcli.io", "grokusercontent.com", "zed.dev",
-        "pikpak.me", "sci-hub.ee", "hoyoverse.com", "genshinimpact.com",
-        "alibabacloud.com", "byteglb.com", "byteoversea.net", "gryphline.net",
-        # International AI & core overseas services (Apple, TikTok, AI, GitHub, Payment, Steam CM)
-        "kimi.ai", "moonshot.ai", "qwen.ai", "qwenlm.ai", "minimax.io", "qoder.com", "lovart.ai",
-        "www.google.com", "www.google.cn", "chatgpt.com", "claude.ai", "api.anthropic.com",
-        "api.github.com", "api.telegram.org", "www.tiktok.com", "tik-tokapi.com", "ttwebview.com",
-        "apps.apple.com", "www.apple.com.cn", "www.icloud.com.cn", "api.stripe.com",
-        "www.paypal.com", "www.xbox.com", "cm.steampowered.com",
+    rebind_hosts = {
+        "unknown-29271.cn": "110.242.68.66",
+        "unlisted-5629.org": "110.242.68.66",
+        "no-match-773921.cn": "110.242.68.66",
+        "rebind-private-probe.example.com": "192.168.1.99",
+    }
+    print(f"=== 1. Shared Policy v1.0 expectations, native IP & private-rebind guard ({len(core_cases)} cases) ===")
+    run_preset_anchors(args.xray, args.asset_dir, "whitelist.json", "AsIs", core_cases, extra_dns_hosts=rebind_hosts, quiet=True)
+    print(f"[PASS] Shared Policy v1.0 & native IP anchors passed {len(core_cases)}/{len(core_cases)}")
+
+    # 2. Dedicated Steam + Forced Overseas Poisoned-CN-IP Multi-Protocol Stress Test (TCP/443, UDP/443, UDP/5000)
+    steam_proxy_hosts = [
+        c["host"] for c in exp_doc["cases"]
+        if c["category"].startswith("steam_proxy_")
     ]
+    forced_overseas_hosts = [
+        # 4 fixed overseas sites
+        "cn.bing.com", "download.microsoft.com", "download.visualstudio.microsoft.com", "dcn01.ps5.update.playstation.net",
+        # Apple incl. captive/time/.cn
+        "captive.apple.com", "time.apple.com", "apps.apple.com", "www.apple.com.cn", "www.icloud.com.cn", "apple.cn",
+        # Microsoft all (zero CN exceptions)
+        "oneclient.sfx.ms", "windowsupdate.com", "update.microsoft.com", "dl.delivery.mp.microsoft.com",
+        "officecdn.microsoft.com", "res-h3.public.cdn.office.net", "msftconnecttest.com", "msftncsi.com", "assets1.xboxlive.cn",
+        # Google all (incl. CN CDNs)
+        "www.google.com", "www.google.cn", "googleapis.cn", "gstatic.cn", "ggpht.cn",
+        # TikTok/CapCut/AI/GitHub/Unknown/Epic
+        "www.tiktok.com", "ttwebview.com", "byteglb.com", "capcut.com", "chatgpt.com", "kimi.ai", "qwen.ai",
+        "api.github.com", "epicgames-download1-1251447533.file.myqcloud.com",
+        "adjust.com", "app.adjust.com", "live-api.hktvmall.com", "www.worldbank.org",
+        "unknown-29271.cn", "unlisted-5629.org",
+    ]
+    stress_hosts = list(dict.fromkeys(steam_proxy_hosts + forced_overseas_hosts))
     poison_map = {h: "110.242.68.66" for h in stress_hosts}
     stress_cases = []
     for h in stress_hosts:
         stress_cases.append((h, "proxy", "tcp", 443))
         stress_cases.append((h, "block", "udp", 443))
         stress_cases.append((h, "proxy", "udp", 5000))
-    print(f"=== 2. Poisoned-CN-IP multi-protocol stress test ({len(stress_cases)} cases across {len(stress_hosts)} hosts) ===")
-    run_preset_anchors(
-        args.xray, args.asset_dir, "whitelist.json", "IPIfNonMatch",
-        stress_cases, extra_dns_hosts=poison_map, quiet=True,
-    )
-    print(f"[PASS] Poisoned-CN-IP stress test passed {len(stress_cases)}/{len(stress_cases)} (TCP/443->proxy, UDP/443->block, UDP/5000->proxy)")
+    print(f"=== 2. Steam & Forced-Overseas Poisoned-CN-IP Stress ({len(stress_cases)} cases across {len(stress_hosts)} hosts) ===")
+    run_preset_anchors(args.xray, args.asset_dir, "whitelist.json", "AsIs", stress_cases, extra_dns_hosts=poison_map, quiet=True)
+    print(f"[PASS] Poisoned-CN-IP stress passed {len(stress_cases)}/{len(stress_cases)} (TCP/443->proxy, UDP/443->block, UDP/5000->proxy)")
 
-    # 3. Normal DNS isolation + remote DNS SERVFAIL fault audit & finalQuery proof
-    print("=== 3. Real Xray DNS normal isolation + remote SERVFAIL fault audit ===")
-    run_xray_dns_normal_and_fault_tests(args.xray, args.asset_dir)
+    # 3. Full Dual-Core Zero-Fallback DNS Fault Matrix (Xray + sing-box x normal/fail/refused/timeout/recovery x IPv4/IPv6)
+    print("=== 3. Dual-Core Zero-Fallback DNS Fault Matrix (0 domestic leaks required across ALL fault modes) ===")
+    run_dual_core_dns_fault_matrix(args.xray, args.asset_dir, args.singbox, args.srs_dir, exp_doc["cases"])
 
     # 4. Full 100% pure-ad regression on real Xray
     wl_rules = json.loads((ROOT / "v2rayN" / "whitelist.json").read_text(encoding="utf-8"))
@@ -706,10 +739,10 @@ def main() -> None:
     print(f"=== 4. Full pure-ad regression on real Xray ({len(all_ad_entries)} domains) ===")
     if len(all_ad_entries) < 500:
         raise AssertionError(f"Expected >= 500 pure-ad entries, found {len(all_ad_entries)}")
-    run_preset_anchors(args.xray, args.asset_dir, "whitelist.json", "IPIfNonMatch", all_ad_entries, quiet=True)
+    run_preset_anchors(args.xray, args.asset_dir, "whitelist.json", "AsIs", all_ad_entries, quiet=True)
     print(f"[PASS] Full pure-ad regression passed {len(all_ad_entries)}/{len(all_ad_entries)}")
 
-    print("[ALL PASS] Auto-v4.6 deep real-Xray routing, IPIfNonMatch CN/LAN UDP/443 direct, poisoned-IP UDP/5000, DNS normal+fault audit & 100% pure-ad regression passed.")
+    print("[ALL PASS] Auto-v5.0 (Policy v1.0) routing, Steam suite, poisoned-CN-IP, dual-core 0-leak DNS fault matrix & 100% pure-ad regression passed.")
 
 
 if __name__ == "__main__":

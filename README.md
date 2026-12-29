@@ -1,52 +1,47 @@
 # v2ray-rules-auto
 
-自托管的 **v2rayN / v2rayNG / Xray / sing-box** 全自动国内外分流规则仓库，**全仓仅保留唯一一条主力分流规则（`Auto-v4.6-智能分流（国内外精准去广告·极速）`）**，每日自动同步权威上游并经固定版本真实 Xray + `sing-box` 8 组合 TUN 校验后发布（无实质规则变动时不产生无意义空提交）。
+自托管的 **v2rayN / Xray / sing-box** 全自动严格分流规则仓库，遵循 **策略版本 1.0**，**全仓仅保留唯一主力配置（`Auto-v5.0-智能分流（严格海外优先·Steam国内下载例外·精准去广告）`）**，与 [shadowrocket-rules-auto](https://github.com/ArunQuan/shadowrocket-rules-auto) 共用字节级一致的 `scripts/policy.json` 和 `scripts/core_expectations.json`。
 
-## 核心特性（Auto-v4.6 长期稳定版）
+## 策略版本 1.0 核心原则（Auto-v5.0）
 
-- **单一主力规则（`v2rayN/whitelist.json` + `v2rayN/template.json`）**：一键导入即用，无多版本切换困扰。
-- **精准轻量去广告（零电商/支付/深链/核心功能误杀）**：
-  - 采用 **AWAvenue `Only.Ads` + 核心海外广告网络（含 `doubleclick.cn`/`googleadsserving.cn`）**，白名单精确保护电商下单、支付、验证码、图片 CDN、移动深链整后缀（`adjust.com`/`adjust.cn` 及子域）、官方商业/归因 API（`business-api.tiktok.com`、`ads-api.twitter.com`、`api-adservices.apple.com`），以及蓝奏云静态资源、Spotify 音频预加载、腾讯视频播放调度、西瓜视频搜索、乐播投屏核心接口、小米安装器与 VMOS 服务等正常功能域名；
-  - 若海外比价时习惯点击 Google 搜索顶部赞助商广告链接，可在 `custom-proxy.txt` 中自行添加 `domain:googleadservices.com` 放行；在 `custom-direct.txt` 添加任意国内父域（如 `domain:jd.com`）时，构建脚本会自动按后缀剔除其下属广告规则，不会触发冲突。
-  - 全部域名型广告与 QUIC 阻断规则均带 `ruleType: 1`（`ERuleType.Routing`），路由层秒拒且 TUN DNS `NXDOMAIN` 规则数为 `0`。
-- **国内外精准分流 & 全协议防泄露**：
-  - **Apple 全系（含 `apple.com.cn`/`icloud.com.cn`/`appstore.com`/`cdn-apple-mapkit.com`）、TikTok 国际核心域（含 `byteglb.com`/`byteoversea.net`）与 CapCut、海外 AI 及国际版 AI（ChatGPT/Claude/Gemini/Grok、`kimi.ai`/`qwen.ai`/`minimax.io`/`qoder.com`/`lovart.ai`）、微软海外全系、GitHub、Steam 社区/登录（`cm.steampowered.com`），以及常见被封/纯海外业务（PikPak、Sci-Hub、HoYoverse 国际服、Alibaba Cloud 国际站等）统一代理**；
-  - 全部海外规则与 `custom-proxy.txt` 均前置 `UDP/443` 路由层阻断，**TCP 与非 443 UDP（游戏/语音/Telegram 等）均直走代理**；
-  - 末尾兜底 `UDP/443` 阻断规则携带全量 IP 段并排在 `geoip:private` 与 `geoip:cn` 之后，**`IPIfNonMatch` 下未收录的国内/内网域名 `UDP/443`（含国内新站 QUIC、Hysteria2/TUIC/DoQ 等）可正常按 IP 直连**，仅未收录海外 IP 阻断 QUIC。
-  - 国内网站、国内版 AI（`kimi.com`/`tongyi.aliyun.com`/`minimaxi.com`/`hailuoai.com`）、Steam 国内下载 CDN（`steamcontent.com`/`geosite:steam@cn`）、微软精确 Office CDN（`officecdn-microsoft-com.akamaized.net`/`res*.cdn.office.net`）、`googleapis.cn`/`gstatic.cn`/`ggpht.cn`、`ibytedtos.com` 与 BT 直连并完整保留国内 HTTP/3 QUIC。
-
-## DNS 行为与已知限制（如实说明）
-
-- **默认配置**：`DirectDNS = 223.5.5.5,119.29.29.29`、`RemoteDNS = tcp://1.1.1.1,tcp://8.8.8.8`、`DirectExpectedIPs = geoip:cn`、开启 `ServeStale`（乐观缓存）、**关闭 `ParallelQuery`**、保留 IPv6（纯 IPv4 可选 `-BlockIPv6`）、TUN 栈保持 `gvisor`。
-- **正常状态**：在实测的 42 项核心国内外域名中，**100% 仅命中各自预期的一组 DNS**，正常运行时无跨组交叉查询。
-- **已知限制 1（远程 DNS 同时故障边界）**：截至 `v2rayN 7.25.6` 正式版，简易 DNS 模式不会为 Xray 远程 DNS 服务器组生成 `finalQuery: true`。因此仅当上游远程 DNS（`1.1.1.1` 与 `8.8.8.8`）单次同时返回 `SERVFAIL`/不可达时，少量与国内集合重叠的代理域名（如 `apple.com.cn`、`icloud.com.cn`、`apple.cn`、`google.cn`、`ttwebview.com`、`kimi.ai`、`qwen.ai`）会在 Xray 下回退到国内 DNS 组；同时 sing-box 串行 DNS 模式下每条规则仅绑定首选远程 DNS（`1.1.1.1`），`8.8.8.8` 不参与自动切换。自动化测试已纳入该故障场景监控。
-- **已知限制 2（局域网/路由器域名解析）**：`v2rayN 7.25.6` 简易 DNS 中 `geosite:private` 与国内域名共用 `DirectDNS`（无独立本地 DNS 槽位）。为保证国内站极速解析不走运营商 DNS，开启 TUN 后访问路由器或内网 NAS 建议直接使用局域网 IP（`geoip:private` 已直连），或在 `v2rayN` 简易 DNS 的 `Hosts` 栏添加静态映射（例如 `miwifi.com 192.168.31.1`）。
+- **严格优先级（`domainStrategy = AsIs`）**：
+  1. **精确自定义例外**：`custom-direct.txt` / `custom-proxy.txt` / `custom-block.txt`（同目标冲突立即中止构建）；
+  2. **本地设备与协议例外**：仅明确内网域名（`geosite:private`）及 BitTorrent 协议直连（公网域名返回私有 IP 绝不据此改直连）；
+  3. **国内外精准纯广告拦截**：排在所有品牌与业务之前，611 条精准纯广告（含已核实的 5 个 Apple iAd 广告域，放行 `api-adservices.apple.com` 及电商/支付/深链/蓝奏云/乐播投屏/Spotify 音频预加载等正常功能接口），全部 `ruleType: 1` 路由层秒拒、`0 NXDOMAIN`；
+  4. **唯一的海外下载直连例外（Steam 中国大陆游戏内容下载节点）**：仅精确放行 12 个经核实的中国大陆 SteamPipe / 游戏内容下载主机名（如 `alibaba.cdn.steampipe.steamcontent.com`、`steampipe.steamcontent.tnkjmec.com`、`dl.steam.clngaa.com`、`cdn-ali/qc/ws.content.steamchina.com` 等），**严禁整段放行 `steamcontent.com`、`steamstatic.com`、`steamusercontent.com`、`geosite:steam@cn`**；
+  5. **四个固定海外站点 + Apple / Microsoft / Google 全系强制代理**：`cn.bing.com`、`download.microsoft.com`、`download.visualstudio.microsoft.com`、`dcn01.ps5.update.playstation.net`、Apple 全系（含 `captive.apple.com`、`time.apple.com`、中国区、iCloud、App Store）、Microsoft 全系（**取消全部微软国内 CDN / Office / Windows Update / NCSI / `oneclient.sfx.ms` 例外**）、Google 全系（含 `googleapis.cn`、`gstatic.cn`、`ggpht.cn`、`google.cn`）；
+  6. **Steam 其余业务 + 其他明确海外业务代理**：Steam 登录/CM/商店/社区/支付/云存档/海外下载/客户端更新（`client-update.queniuqe.com`、`*.8686c.com`）与 `geosite:overseas-strict` 全部代理；
+  7. **已确认国内业务白名单直连（`geosite:cn-strict`）**：与所有海外/代理域及其父域数学零重叠、不含裸 `.cn`（`tld-cn`），保留国内 HTTP/3 QUIC；
+  8. **未知公网域名默认代理（含陌生 `.cn`）**：`regexp:\.[a-zA-Z]` 排在原生 IP 之前，无论解析出国内、海外还是私有 IP 均走海外 DNS + 代理；
+  9. **原生 IP 独立判断**：仅不带域名的原生 IP 连接进入 `geoip:private` → 明确海外 IP → `geoip:cn` → 其余代理兜底。
+- **全故障零回退严格 DNS 隔离（`v2rayN 7.25.6` 简易 DNS 原生达标）**：
+  - 全部 `proxy` 与 `block` 规则均设 `ruleType: 1`，仅数学零重叠的 `geosite:private`、`CN_DNS_DOMAINS`、12 个 Steam 国内下载主机和 `geosite:cn-strict` 走 `DirectDNS`（`223.5.5.5,119.29.29.29`、`skipFallback: true`），海外与未知域名直达默认 `RemoteDNS`（`tcp://1.1.1.1,tcp://8.8.8.8`）；
+  - 每次 CI 均用真实 **Xray `v26.12.22`** 与 **`sing-box v1.14.12`** 实测正常、`SERVFAIL`、拒绝连接、超时无回应与恢复 5 种场景 × IPv4/IPv6 查询，硬性校验国内 DNS 收到受保护查询严格为 **`0`**。
+  - **节点与系统说明**：建议节点服务器尽量使用固定 IP（保留原有 TLS SNI），减少节点域名引导查询；开启 TUN 后访问内网路由器/NAS 建议直接使用局域网 IP；浏览器独立 DoH 及系统层旁路请以实机抓包为准。
 
 ---
 
-## 方式一：Windows 一键自动配置脚本（推荐）
+## Windows 一键配置与升级（推荐）
 
-在 Windows 上打开 **PowerShell** 运行（自动备份 `guiNConfig.json`、绝不动节点与订阅；**先趁当前代理在线下载并 SHA-256 校验同版本双 `.dat` 到临时目录，再优雅关闭 `v2rayN` 写入配置并原子替换**，彻底避免先断代理导致下载失败）：
+先趁 `v2rayN` 运行中打开 **PowerShell** 执行（自动先通过当前代理锁定单次 Release Tag 预下载并 SHA-256 校验双 `.dat` → 优雅关闭 `v2rayN` → 备份并写入策略 v1.0 配置 → 原子替换双 `.dat`，任一步失败连同 `guiNConfig.json` 与首装半成品一并完整回滚）：
 
 ```powershell
-# 默认一键运行（先代理下载校验双 .dat -> 优雅关闭 v2rayN -> 写配置并原子替换）
+# 默认一键运行
 irm https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/scripts/setup-v2rayN.ps1 | iex
 
-# 带参数运行示例（不可直接接在 | iex 后面）：
-# 1. 只读预览：
+# 带参数示例（不可直接拼在 | iex 后）：
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/scripts/setup-v2rayN.ps1))) -DryRun
-# 2. 跳过重复下载 .dat（仅更新参数）：
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/scripts/setup-v2rayN.ps1))) -SkipGeoDownload
-# 3. 纯 IPv4 网络可选关闭 IPv6 查询：
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/scripts/setup-v2rayN.ps1))) -BlockIPv6
 ```
 
-## 已有用户如何从旧版本正确升级
+## 已有用户升级顺序（重要）
 
-> **重要区分**：`v2rayN` 的「更新 GeoFiles」只会更新本地 `geoip.dat`、`geosite.dat` 和 `.srs` 数据库，**不会自动更新你之前已经导入的内嵌路由规则 JSON**。每当版本号升级（如升到 `Auto-v4.6`）或你修改了 `custom-*.txt` 时，请按下面 2 步操作：
+> **必须先更新 GeoFiles（获取含 `cn-strict` / `overseas-strict` 的新版 `geosite.dat` 与 `.srs`），再重新导入 `Auto-v5.0` 路由！**
 
-1. 直接在 `v2rayN` 运行状态下跑一次上面的一键命令（会自动先下好同版本 `.dat` 再提示优雅关闭并写配置）；
-2. 重新打开 `v2rayN` → **「设置 → 路由设置」** → 删除旧版本规则 → 点左上角 **「一键导入规则集」** → 启用唯一的 **`Auto-v4.6-智能分流（国内外精准去广告·极速）`** → 点确定。
+1. 趁 `v2rayN` 运行中执行上面的一键脚本（已自动预下新版双 `.dat` 并写好配置）；
+2. 重开 `v2rayN` → **「帮助 / 检查更新 → 更新 Geo 文件」**（拉取 GitHub Pages 最新的 `geosite-cn-strict.srs` 与 `geosite-overseas-strict.srs`）；
+3. **「设置 → 路由设置」** → 删除旧版路由 → 点左上角 **「一键导入规则集」** → 启用唯一的 **`Auto-v5.0`** → 确定生效。
 
 ## 手动配置地址参考
 
@@ -56,4 +51,4 @@ irm https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/scripts/set
 
 ## 自定义规则
 
-编辑根目录 `custom-direct.txt`、`custom-proxy.txt`、`custom-block.txt` 提交即可（`custom-proxy.txt` 会自动生成对应的前置 `UDP/443` 阻断规则；`custom-direct.txt` 会按父域后缀自动避让广告拦截）。
+编辑 `custom-direct.txt`、`custom-proxy.txt`、`custom-block.txt` 提交即可（同一域名同时出现在冲突文件时构建会自动中止报错；`custom-proxy.txt` 自动继承海外 DNS 与 UDP/443 保护）。
