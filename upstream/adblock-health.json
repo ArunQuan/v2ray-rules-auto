@@ -1,8 +1,8 @@
 {
   "source": "https://raw.githubusercontent.com/TG-Twilight/AWAvenue-Ads-Rule/main/Filters/AWAvenue-Ads-Rule-Surge-RULE-SET-Only.Ads.list",
   "status": "ok",
-  "checked_at_utc": "2026-12-29T07:31:43Z",
-  "last_success_at": "2026-12-29T07:31:43Z",
+  "checked_at_utc": "2026-12-29T08:17:35Z",
+  "last_success_at": "2026-12-29T08:17:35Z",
   "consecutive_failures": 0,
   "fallback_age_hours": 0.0,
   "max_fallback_age_hours": 168.0,
