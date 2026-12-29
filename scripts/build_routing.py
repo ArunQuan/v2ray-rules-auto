@@ -22,7 +22,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT_DIR = ROOT / "v2rayN"
+UPSTREAM_CACHE_DIR = ROOT / "upstream"
+UPSTREAM_ADS_CACHE = UPSTREAM_CACHE_DIR / "awavenue-only-ads.list"
 RAW_BASE = "https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/v2rayN"
+
+MIN_ADBLOCK_RULES = 500
+MAX_ADBLOCK_SHRINK_PCT = 20.0
 
 AWAVENUE_ONLY_ADS_URL = (
     "https://raw.githubusercontent.com/TG-Twilight/AWAvenue-Ads-Rule/main/Filters/"
@@ -227,13 +232,18 @@ ADBLOCK_PROTECTED_SUBSTRINGS = (
 
 APPLE_ALL_PROXY_DOMAINS = [
     # All Apple servers via proxy (App Store downloads, iCloud, updates, Apple ID, TV+, Intelligence, News, Podcasts)
+    "geosite:apple",
     "geosite:apple-cn",
     "geosite:apple-tvplus",
     "geosite:apple-intelligence",
     "geosite:icloudprivaterelay",
     "domain:apple.com",
+    "domain:apple.com.cn",
+    "domain:apple.cn",
     "domain:icloud.com",
+    "domain:icloud.com.cn",
     "domain:icloud-content.com",
+    "domain:icloud-content.com.cn",
     "domain:cdn-apple.com",
     "domain:mzstatic.com",
     "domain:aaplimg.com",
@@ -245,6 +255,53 @@ APPLE_ALL_PROXY_DOMAINS = [
     "domain:apple-relay.cloudflare.com",
     "domain:apple-relay.fastly-edge.com",
     "domain:cp4.cloudflare.com",
+    "full:apple.com.cdn20.com",
+    "full:apple.com.mwcloudcdn.com",
+    "full:apple.com.mwcname.com",
+]
+
+# Surgical international TikTok domains placed ahead of geosite:cn (excludes domestic DouYin / bytedapm / ibytedtos)
+TIKTOK_OVERSEAS_DOMAINS = [
+    "domain:tiktok.com",
+    "domain:tiktokd.net",
+    "domain:tiktokd.org",
+    "domain:tik-tokapi.com",
+    "domain:tiktokrow-cdn.com",
+    "domain:ttwebview.com",
+    "domain:tiktokv.com",
+    "domain:tiktokv.us",
+    "domain:tiktokv.eu",
+    "domain:tiktokw.us",
+    "domain:tiktokw.eu",
+    "domain:tiktokcdn.com",
+    "domain:tiktokcdn-us.com",
+    "domain:tiktokcdn-eu.com",
+    "domain:tiktokeu-cdn.com",
+    "domain:ttcdn-us.com",
+    "domain:ttwstatic.com",
+    "domain:ttlivecdn.com",
+    "domain:ttoverseaus.net",
+    "domain:tiktok-row.net",
+    "domain:tiktokshop.com",
+    "domain:tiktokglobalshopv.com",
+    "domain:byteoversea.com",
+    "domain:byteintlapi.com",
+    "domain:bytegecko-i18n.com",
+    "domain:isnssdk.com",
+    "domain:ibyteimg.com",
+    "domain:ipstatp.com",
+    "domain:sgpstatp.com",
+    "domain:muscdn.com",
+    "domain:musical.ly",
+]
+
+# Pre-CN overseas domains whose UDP/443 QUIC is rejected at routing layer (ruleType=1, zero DNS NXDOMAIN)
+# so they never fall through to geosite:cn and leak real direct IP.
+PRE_CN_OVERSEAS_QUIC_DOMAINS = [
+    *APPLE_ALL_PROXY_DOMAINS,
+    *TIKTOK_OVERSEAS_DOMAINS,
+    "domain:google.cn",
+    "domain:g.cn",
 ]
 
 # Split strictly into region-qualified geosites (*@cn) vs non-region items.
@@ -260,11 +317,15 @@ CN_REGION_CDN_GEOSITES = [
 
 CN_NON_REGION_DIRECT_DOMAINS = [
     "geosite:category-public-tracker",
+    "domain:steamcontent.com",
     "domain:msftconnecttest.com",
     "domain:msftncsi.com",
     "domain:windowsupdate.com",
+    "domain:update.microsoft.com",
     "domain:dl.delivery.mp.microsoft.com",
     "domain:officecdn.microsoft.com",
+    "domain:officecdnmac.microsoft.com",
+    "domain:ibytedtos.com",
 ]
 
 
@@ -354,11 +415,46 @@ def collapse_suffixes(domains: set[str]) -> list[str]:
     return sorted(kept)
 
 
+def _parse_awavenue_text(txt: str) -> tuple[set[str], set[str]]:
+    exact: set[str] = set()
+    suffix: set[str] = set()
+    for raw in txt.replace("\r\n", "\n").splitlines():
+        s = raw.strip()
+        if not s or s.startswith("#") or s.startswith(";"):
+            continue
+        parts = [p.strip() for p in s.split(",")]
+        if len(parts) < 2:
+            continue
+        rtype = parts[0].upper()
+        val = parts[1].lower().strip(".")
+        if not DOMAIN_TOKEN_RE.match(val):
+            continue
+        if rtype == "DOMAIN":
+            exact.add(val)
+        elif rtype == "DOMAIN-SUFFIX":
+            suffix.add(val)
+    return exact, suffix
+
+
+def _previous_published_ad_count() -> int:
+    wl_path = OUT_DIR / "whitelist.json"
+    if not wl_path.is_file():
+        return 0
+    try:
+        rules = json.loads(wl_path.read_text(encoding="utf-8"))
+        for r in rules:
+            if r.get("outboundTag") == "block" and r.get("domain") and not r.get("port") and not r.get("network"):
+                return len(r["domain"])
+    except Exception:
+        return 0
+    return 0
+
+
 def compile_strict_adblock_domains(
     custom_direct: list[str],
     custom_proxy: list[str],
 ) -> list[str]:
-    """Compile surgical domestic + foreign pure-ad domains (AWAvenue Only.Ads + core foreign ad networks)."""
+    """Compile surgical domestic + foreign pure-ad domains with local cache fallback & shrinkage guards."""
     override_domains: set[str] = set()
     for item in (*custom_direct, *custom_proxy):
         val = item.split(":", 1)[1] if ":" in item else item
@@ -367,25 +463,27 @@ def compile_strict_adblock_domains(
     suffix_set: set[str] = set(STRICT_FOREIGN_AD_SUFFIXES)
     exact_set: set[str] = set(STRICT_CN_AD_FALLBACK_EXACT)
 
+    UPSTREAM_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    loaded_from = "none"
     try:
         txt = fetch_text(AWAVENUE_ONLY_ADS_URL)
-        for raw in txt.replace("\r\n", "\n").splitlines():
-            s = raw.strip()
-            if not s or s.startswith("#") or s.startswith(";"):
-                continue
-            parts = [p.strip() for p in s.split(",")]
-            if len(parts) < 2:
-                continue
-            rtype = parts[0].upper()
-            val = parts[1].lower().strip(".")
-            if not DOMAIN_TOKEN_RE.match(val):
-                continue
-            if rtype == "DOMAIN":
-                exact_set.add(val)
-            elif rtype == "DOMAIN-SUFFIX":
-                suffix_set.add(val)
+        ex, sf = _parse_awavenue_text(txt)
+        if len(ex) + len(sf) < 450:
+            raise RuntimeError(f"Upstream AWAvenue Only.Ads suspiciously small ({len(ex) + len(sf)} entries)")
+        UPSTREAM_ADS_CACHE.write_text(txt.replace("\r\n", "\n"), encoding="utf-8")
+        exact_set |= ex
+        suffix_set |= sf
+        loaded_from = f"upstream({len(ex) + len(sf)})"
     except Exception as exc:
-        print(f"[WARN] Could not fetch AWAvenue Only.Ads ({exc}); using built-in fallback core.")
+        print(f"[WARN] Could not fetch valid AWAvenue Only.Ads ({exc}); checking local verified cache...")
+        if UPSTREAM_ADS_CACHE.is_file():
+            cached_txt = UPSTREAM_ADS_CACHE.read_text(encoding="utf-8", errors="replace")
+            ex, sf = _parse_awavenue_text(cached_txt)
+            if len(ex) + len(sf) >= 450:
+                exact_set |= ex
+                suffix_set |= sf
+                loaded_from = f"cache({len(ex) + len(sf)})"
+                print(f"[WARN] Reused verified local cache {UPSTREAM_ADS_CACHE.name} ({len(ex) + len(sf)} entries).")
 
     clean_suffix = {
         d for d in suffix_set
@@ -405,7 +503,25 @@ def compile_strict_adblock_domains(
         [f"domain:{d}" for d in collapsed_suffix]
         + [f"full:{d}" for d in clean_exact]
     )
-    print(f"[OK] Compiled strict pure-ad rules: {len(compiled)} ({len(collapsed_suffix)} suffix + {len(clean_exact)} exact)")
+
+    if len(compiled) < MIN_ADBLOCK_RULES:
+        raise RuntimeError(
+            f"AdBlock rule count {len(compiled)} fell below hard minimum {MIN_ADBLOCK_RULES} (source={loaded_from}); "
+            "aborting build to prevent publishing a broken adblock list!"
+        )
+    prev_count = _previous_published_ad_count()
+    if prev_count >= MIN_ADBLOCK_RULES:
+        shrink_pct = (prev_count - len(compiled)) / prev_count * 100.0
+        if shrink_pct > MAX_ADBLOCK_SHRINK_PCT:
+            raise RuntimeError(
+                f"AdBlock rule count shrank abnormally: {prev_count} -> {len(compiled)} (-{shrink_pct:.1f}% > {MAX_ADBLOCK_SHRINK_PCT}%); "
+                "aborting build!"
+            )
+
+    print(
+        f"[OK] Compiled strict pure-ad rules: {len(compiled)} "
+        f"({len(collapsed_suffix)} suffix + {len(clean_exact)} exact, source={loaded_from})"
+    )
     return compiled
 
 
@@ -472,13 +588,31 @@ def build_whitelist(
             "domain": strict_ads,
         })
 
+    # Pre-CN overseas services:
+    # 1) Block UDP/443 QUIC at routing layer ONLY (ruleType=1 -> SingboxDnsService skips it, ZERO DNS NXDOMAIN)
+    #    so Apple/TikTok/Google.cn UDP/443 NEVER falls through into geosite:cn and leaks real direct IP.
+    # 2) Route all remaining TCP & non-443 UDP for Apple, TikTok and Google.cn strictly to proxy.
     rules.extend([
+        {
+            "outboundTag": "block",
+            "enabled": True,
+            "ruleType": 1,
+            "remarks": "阻断前置海外(Apple/TikTok/Google.cn)QUIC(UDP443)防落入cn泄露直连IP（仅路由层，零DNS NXDOMAIN）",
+            "domain": PRE_CN_OVERSEAS_QUIC_DOMAINS,
+            "port": "443",
+            "network": "udp",
+        },
         {
             "outboundTag": "proxy",
             "enabled": True,
-            "remarks": "Apple全系服务代理(TCP；含App Store下载/iCloud/系统更新/Apple ID/TV+/Intelligence)",
+            "remarks": "Apple全系服务代理（含App Store下载/iCloud/国区域名/系统更新/Apple ID/TV+/Intelligence）",
             "domain": APPLE_ALL_PROXY_DOMAINS,
-            "network": "tcp",
+        },
+        {
+            "outboundTag": "proxy",
+            "enabled": True,
+            "remarks": "TikTok国际核心域名代理（防geosite:cn截胡且不伤国内抖音）",
+            "domain": TIKTOK_OVERSEAS_DOMAINS,
         },
         {
             "outboundTag": "proxy",
@@ -678,6 +812,12 @@ def build_blacklist(
         {
             "outboundTag": "proxy",
             "enabled": True,
+            "remarks": "TikTok国际核心域名代理",
+            "domain": TIKTOK_OVERSEAS_DOMAINS,
+        },
+        {
+            "outboundTag": "proxy",
+            "enabled": True,
             "remarks": "Google中国跳转域名代理",
             "domain": ["domain:google.cn", "domain:g.cn"],
         },
@@ -779,7 +919,7 @@ def build_template() -> dict:
                 "url": f"{RAW_BASE}/blacklist.json",
             },
         ],
-        "version": "Auto-v4.2",
+        "version": "Auto-v4.3",
     }
 
 
@@ -833,7 +973,7 @@ def main() -> None:
         ),
     )
     write_json(OUT_DIR / "template.json", build_template())
-    print("Generated Auto-v4.2 v2rayN routing presets successfully.")
+    print("Generated Auto-v4.3 v2rayN routing presets successfully.")
 
 
 if __name__ == "__main__":

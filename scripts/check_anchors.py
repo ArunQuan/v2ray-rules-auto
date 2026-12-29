@@ -349,6 +349,7 @@ def main() -> None:
                 ("wcp.taobao.com", "direct"),
                 ("p3-sign.douyinpic.com", "direct"),
                 ("p3-tt.byteimg.com", "direct"),
+                ("sf1-cdn-tos.ibytedtos.com", "direct"),
                 ("sns-img-bd.xhscdn.com", "direct"),
                 ("tx2.a.kwimgs.com", "direct"),
                 ("www.baidu.com", "direct"),
@@ -357,16 +358,24 @@ def main() -> None:
                 ("www.gov.cn", "direct"),
                 # Domestic accelerated CDNs (Steam CN, Microsoft CN, CN games, Google CN CDN) MUST go direct
                 ("dl.steam.clngaa.com", "direct"),
+                ("steamcontent.com", "direct"),
                 ("steampowered.com.8686c.com", "direct"),
                 ("msftconnecttest.com", "direct"),
+                ("update.microsoft.com", "direct"),
+                ("officecdnmac.microsoft.com", "direct"),
                 ("biligame.com", "direct"),
                 ("googleapis.cn", "direct"),
                 ("gstatic.cn", "direct"),
-                # ALL Apple servers (App Store downloads, updates, iCloud, Apple ID, TV+, Intelligence) MUST go proxy
+                # ALL Apple servers (including CN Apple/iCloud domains & CDNs) MUST go proxy
                 ("apps.apple.com", "proxy"),
                 ("swscan.apple.com", "proxy"),
                 ("mzstatic.com", "proxy"),
                 ("www.icloud.com", "proxy"),
+                ("www.icloud.com.cn", "proxy"),
+                ("icloud-content.com.cn", "proxy"),
+                ("www.apple.com.cn", "proxy"),
+                ("apple.cn", "proxy"),
+                ("apple.com.cdn20.com", "proxy"),
                 ("appleid.apple.com", "proxy"),
                 ("idmsa.apple.com", "proxy"),
                 ("buy.itunes.apple.com", "proxy"),
@@ -390,8 +399,13 @@ def main() -> None:
                 ("raw.githubusercontent.com", "proxy"),
                 ("github.githubassets.com", "proxy"),
                 ("objects.githubusercontent.com", "proxy"),
+                ("login.microsoftonline.com", "proxy"),
                 ("www.tiktok.com", "proxy"),
                 ("tiktokd.net", "proxy"),
+                ("tiktokd.org", "proxy"),
+                ("tik-tokapi.com", "proxy"),
+                ("tiktokrow-cdn.com", "proxy"),
+                ("ttwebview.com", "proxy"),
                 ("www.youtube.com", "proxy"),
                 # IP & unknown-domain secondary routing
                 ("192.168.1.1", "direct"),
@@ -401,10 +415,17 @@ def main() -> None:
                 ("8.8.8.8", "proxy"),
                 ("cn-ip-fallback-probe.unlisted-test-99173.com", "direct"),
                 ("us-ip-fallback-probe.unlisted-test-99173.com", "proxy"),
-                # Selective QUIC (UDP/443): allow CN direct QUIC, block foreign/proxy QUIC (unlisted falls back to TCP under IPIfNonMatch)
+                # Selective QUIC (UDP/443): allow CN direct QUIC, block foreign/Apple/TikTok/Google.cn QUIC (ZERO CN leak)
                 ("p3-sign.douyinpic.com", "direct", "udp", 443),
                 ("www.baidu.com", "direct", "udp", 443),
                 ("cn-ip-fallback-probe.unlisted-test-99173.com", "block", "udp", 443),
+                ("www.apple.com.cn", "block", "udp", 443),
+                ("www.icloud.com.cn", "block", "udp", 443),
+                ("apps.apple.com", "block", "udp", 443),
+                ("tik-tokapi.com", "block", "udp", 443),
+                ("tiktokrow-cdn.com", "block", "udp", 443),
+                ("ttwebview.com", "block", "udp", 443),
+                ("www.google.cn", "block", "udp", 443),
                 ("www.youtube.com", "block", "udp", 443),
                 ("www.google.com", "block", "udp", 443),
                 ("github.com", "block", "udp", 443),
@@ -423,6 +444,8 @@ def main() -> None:
                 ("googleapis.cn", "direct"),
                 ("gstatic.cn", "direct"),
                 ("apps.apple.com", "proxy"),
+                ("www.apple.com.cn", "proxy"),
+                ("www.icloud.com.cn", "proxy"),
                 ("swscan.apple.com", "proxy"),
                 ("mzstatic.com", "proxy"),
                 ("appleid.apple.com", "proxy"),
@@ -431,7 +454,13 @@ def main() -> None:
                 ("www.google.com", "proxy"),
                 ("www.google.cn", "proxy"),
                 ("tiktokd.net", "proxy"),
+                ("tik-tokapi.com", "proxy"),
+                ("tiktokrow-cdn.com", "proxy"),
+                ("ttwebview.com", "proxy"),
                 ("biligame.com", "direct"),
+                ("steamcontent.com", "direct"),
+                ("www.apple.com.cn", "block", "udp", 443),
+                ("tik-tokapi.com", "block", "udp", 443),
                 ("cn-ip-fallback-probe.unlisted-test-99173.com", "direct"),
                 ("us-ip-fallback-probe.unlisted-test-99173.com", "proxy"),
                 ("p3-sign.douyinpic.com", "direct", "udp", 443),
@@ -459,6 +488,9 @@ def main() -> None:
                 ("img2.360buyimg.com", "direct"),
                 ("www.baidu.com", "direct"),
                 ("tv.apple.com", "proxy"),
+                ("www.apple.com.cn", "proxy"),
+                ("tik-tokapi.com", "proxy"),
+                ("ttwebview.com", "proxy"),
                 ("chatgpt.com", "proxy"),
                 ("www.google.com", "proxy"),
                 ("192.168.1.1", "direct"),
@@ -471,7 +503,21 @@ def main() -> None:
     for preset_file, strategy, cases in suites:
         print(f"=== Testing real Xray routing anchors: {preset_file} ({strategy}) ===")
         run_preset_anchors(args.xray, args.asset_dir, preset_file, strategy, cases)
-    print("[ALL PASS] All real Xray routing anchor assertions (TCP + selective QUIC UDP/443) passed.")
+
+    # Full 100% pure-ad regression check against real Xray (verifies every single ad entry hits block)
+    wl_rules = json.loads((ROOT / "v2rayN" / "whitelist.json").read_text(encoding="utf-8"))
+    all_ad_entries = []
+    for r in wl_rules:
+        if r.get("outboundTag") == "block" and r.get("domain") and not r.get("port") and not r.get("network"):
+            for entry in r["domain"]:
+                host = entry.split(":", 1)[1] if ":" in entry else entry
+                all_ad_entries.append((host, "block"))
+    print(f"=== Testing FULL pure-ad regression on real Xray: whitelist.json ({len(all_ad_entries)} domains) ===")
+    if len(all_ad_entries) < 500:
+        raise AssertionError(f"Expected >= 500 pure-ad entries, found {len(all_ad_entries)}")
+    run_preset_anchors(args.xray, args.asset_dir, "whitelist.json", "IPIfNonMatch", all_ad_entries)
+
+    print("[ALL PASS] All real Xray routing anchors + full 100% pure-ad regression passed.")
 
 
 if __name__ == "__main__":

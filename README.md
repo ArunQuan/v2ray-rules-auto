@@ -2,7 +2,7 @@
 
 自托管的 **v2rayN / v2rayNG / Xray / sing-box** 全自动国内外分流规则仓库，每日自动同步权威上游并经真实双核校验后发布。
 
-## 分流逻辑（Auto-v4.2 极限低延迟 + 国内外精准纯广告）
+## 分流逻辑（Auto-v4.3 极限低延迟 + 国内外精准纯广告 + 零缩水强校验）
 
 - **国内外确定纯广告精准拦截（零下单/支付/图片/统计误杀、零 Windows 11s 转圈）**：
   - 彻底淘汰臃肿且误杀严重的 2.07 MB `geosite:category-ads-all`；改用 **AWAvenue 秋风 `Only.Ads`（仅纯广告）+ 精选纯海外广告投放网络**，经电商/支付/验证码/图片 CDN/页面分析硬白名单清洗（仅 ~650 条 / ~18 KB）；
@@ -10,10 +10,10 @@
 - **极限低延迟 DNS & TUN 调优**：
   - 国内直连用 `223.5.5.5,119.29.29.29` 并行裸 UDP（3~15 ms，省 DoH 握手）+ `DirectExpectedIPs=geoip:cn` 防污染回退；
   - 海外走代理加密隧道内裸 TCP 53（`tcp://1.1.1.1,tcp://8.8.8.8`），零套娃 TLS 握手、不依赖节点 UDP 转发；
-  - 开启 `IPIfNonMatch`（已知国内外与纯广告零前置 resolve 等待，未知域名才按 `geoip:cn` 二次判断）+ `BlockAAAAQuery` + `ServeStale`（乐观缓存 0.2 ms 瞬返）+ `ParallelQuery`（双 DNS 竞速）+ TUN 稳定 `gvisor` 栈；海外抢单还可在脚本加 `-UltraFastFakeIP` 将海外首包 DNS 压到 `0.1 ms`。
-- **大流量直连保护 & 选择性 QUIC**：
-  - `BitTorrent` 与 `geosite:category-public-tracker` 强制直连；`geosite:cn` / `.cn` / `microsoft@cn` / `steam@cn` / `category-games@cn` / `category-game-platforms-download@cn` 直连并完整保留国内 HTTP/3 QUIC；
-  - 仅对海外流量阻断 UDP/443，强制稳定 TCP；**苹果全系服务器（含 App Store 下载、系统更新、iCloud、Apple ID 登录/内购、Apple TV+ / Intelligence / News / 播客）全部走代理**，未知域名 `geoip:cn` 二次判断全部保留。
+  - 开启 `IPIfNonMatch`（已知国内外与纯广告零前置 resolve 等待，未知域名才按 `geoip:cn` 二次判断）+ `ServeStale`（乐观缓存 0.2 ms 瞬返）+ `ParallelQuery`（双 DNS 竞速）+ TUN 稳定 `gvisor` 栈（默认保留 IPv6，纯 IPv4 环境可加 `-BlockIPv6`）；海外抢单还可加 `-UltraFastFakeIP` 将海外首包 DNS 压到 `0.1 ms`。
+- **大流量直连保护 & 零泄露选择性 QUIC**：
+  - `BitTorrent` 与 `geosite:category-public-tracker`、`steamcontent.com`、`update.microsoft.com`、`officecdnmac.microsoft.com` 等国内大流量下载直连并完整保留国内 HTTP/3 QUIC；
+  - 仅对海外流量（含前置的 Apple 全系、TikTok 国际核心域与 `google.cn`）在路由层阻断 UDP/443（带 `ruleType: 1`，零 DNS NXDOMAIN 且绝不掉进 `geosite:cn` 泄露直连 IP），强制稳定 TCP；**苹果全系服务器（含 `apple.com.cn` / `icloud.com.cn` / App Store 下载 / iCloud / 系统更新 / Apple ID / TV+）全部走代理**。
 
 ---
 
@@ -22,13 +22,20 @@
 在任何 Windows 电脑上打开 **PowerShell**，复制下面一行命令回车即可（纯系统自带 PowerShell 原生运行，自动备份原配置、绝不改动你的节点与订阅、自动写入全部三个地址 + 每周 168 小时自动更新 + `IPIfNonMatch` + 极速防泄露 DNS + TUN 稳定 `gvisor` 栈 + 下载校验最新 Geo 文件）：
 
 ```powershell
+# 默认一键运行（写入配置 + 原子校验下载最新 Geo 文件）
 irm https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/scripts/setup-v2rayN.ps1 | iex
+
+# 带参数运行示例（传参不能直接接在 | iex 后面，请使用下面格式）：
+# 1. 仅只读预览不改文件：
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/scripts/setup-v2rayN.ps1))) -DryRun
+# 2. 跳过重复下载大文件（3 秒更新配置）：
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/scripts/setup-v2rayN.ps1))) -SkipGeoDownload
+# 3. 启用海外 FakeIP 抢单模式 / 或纯 IPv4 网络启用 -BlockIPv6：
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/scripts/setup-v2rayN.ps1))) -UltraFastFakeIP
 ```
 
-> - 如果想**先只读预览**不改动任何文件，把命令最后加上 `-DryRun` 即可。
-> - 如果直连 GitHub 下载 Geo 文件慢，可指定代理端口，例如加上 `-Proxy "http://127.0.0.1:10808"`。
-> - **脚本跑完后最后只需点 1 下**：重新打开 v2rayN → **设置 → 路由设置 → 左上角「一键导入规则集」** → 勾选 **`Auto-v4.2-智能分流（国内外精准去广告·极速）`** 或 **`Auto-v4.2-智能分流（无去广告·极限低延迟）`**（旧版可右键删除）→ 确定即可！
-> - **海外网页极限抢单加速（可选）**：把上面脚本命令末尾加上 `-UltraFastFakeIP`，将仅对海外代理域名开启 FakeIP（国内仍 100% 真实 IP），海外新域名首包 DNS 延迟从 ~145 ms 直接压到 `0.1 ms`。
+> - 如果直连 GitHub 下载 Geo 文件慢，可用上面带参格式传入 `-Proxy "http://127.0.0.1:10808"`。
+> - **脚本跑完后最后只需点 1 下**：重新打开 v2rayN → **设置 → 路由设置 → 左上角「一键导入规则集」** → 勾选 **`Auto-v4.3-智能分流（国内外精准去广告·极速）`** 或 **`Auto-v4.3-智能分流（无去广告·极限低延迟）`**（旧版可右键删除）→ 确定即可！
 
 ---
 
@@ -64,11 +71,11 @@ irm https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/scripts/set
 
 点顶部 **「设置」→「路由设置」**：
 1. 点左上角 **「一键导入规则集」**，列表里会新增四套预设：
-   - **`Auto-v4.2-智能分流（国内外精准去广告·极速）`**（推荐主力：国内外精准纯广告拦截、零电商/图片误杀、零 11s 转圈）
-   - **`Auto-v4.2-智能分流（无去广告·极限低延迟）`**（完全不拦任何广告的纯净极速版）
+   - **`Auto-v4.3-智能分流（国内外精准去广告·极速）`**（推荐主力：国内外精准纯广告拦截、零电商/图片误杀、零 11s 转圈）
+   - **`Auto-v4.3-智能分流（无去广告·极限低延迟）`**（完全不拦任何广告的纯净极速版）
    - **`全局代理`**（美区账号绑卡或需要全部流量走国外时临时切换）
    - **`仅代理被墙`**（备用黑名单模式）
-2. **勾选 `Auto-v4.2-智能分流（国内外精准去广告·极速）`**（或追求完全无过滤的 **`Auto-v4.2-智能分流（无去广告·极限低延迟）`**，把以前旧的规则取消勾选）。
+2. **勾选 `Auto-v4.3-智能分流（国内外精准去广告·极速）`**（或追求完全无过滤的 **`Auto-v4.3-智能分流（无去广告·极限低延迟）`**，把以前旧的规则取消勾选）。
 3. 窗口最上方第一行 **「域名解析策略」** 务必选 **`IPIfNonMatch`**（已知域名零前置 resolve 等待，仅未收录域名按“服务器在国内”二次判断；第二行 sing-box 策略保持空白默认即可），点 **「确定」**。
 
 ### 第 4 步：填一下极限低延迟防泄露 DNS
@@ -79,7 +86,7 @@ irm https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/scripts/set
 - **Bootstrap DNS** 填：`223.5.5.5`
 - **直连期望 IP（DirectExpectedIPs）** 填：`geoip:cn`（启用 v2rayN 内置防污染回退：若国内 DNS 异常返回非中国 IP，自动回退远程 DNS）
 - **性能优化开关**（推荐勾选，消除跨国 IPv6 等待与 DNS 抖动）：
-  - **禁止 AAAA 查询（`BlockAAAAQuery`）**：开启（无 IPv6 代理时砍半海外 DNS 查询）
+  - **禁止 AAAA 查询（`BlockAAAAQuery`）**：按需决定（常用 IPv6 保持关闭；纯 IPv4 宽带可开启砍半海外 DNS）
   - **乐观缓存（`ServeStale`）**：开启（缓存过期 0.2ms 瞬返并后台静默刷新）
   - **并行查询（`ParallelQuery`）**：开启（双 DNS 竞速）
 - **「设置 → TUN 模式设置」** 中建议保持 **协议栈（Stack）为 `gvisor`**（Windows 11 频繁休眠唤醒下比 `mixed` 更稳、不易静默断流；平时仅浏览器上网/下单也可以直接用系统代理 10808 端口）。

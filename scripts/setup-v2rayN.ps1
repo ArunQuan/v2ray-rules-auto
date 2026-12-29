@@ -1,19 +1,21 @@
 <#
 .SYNOPSIS
-    One-click v2rayN ultra-low-latency setup for ArunQuan/v2ray-rules-auto (Auto-v4).
+    One-click v2rayN ultra-low-latency setup for ArunQuan/v2ray-rules-auto (Auto-v4.3).
 .DESCRIPTION
     Pure Windows PowerShell 5.1+ native script (100% ASCII, no BOM, safe for both `irm | iex` and local execution):
     1. Auto-locates v2rayN folder (running process, common folders, or folder picker);
     2. Backs up existing guiNConfig.json before editing (never touches your proxy nodes or subscriptions);
-    3. Writes Geo (.dat) / GitHub Pages sing-box (.srs) / Auto-v4.2 routing template URLs into ConstItem & weekly (168h) auto-update in GuiItem;
-    4. Configures ultra-low-latency DNS (dual bare-UDP domestic + encrypted-tunnel TCP-53 remote + geoip:cn fallback + BlockAAAA + ServeStale + ParallelQuery) and keeps TUN stack on stable gvisor;
-    5. Downloads latest geoip.dat / geosite.dat with SHA-256 verification.
+    3. Writes Geo (.dat) / GitHub Pages sing-box (.srs) / Auto-v4.3 routing template URLs into ConstItem & weekly (168h) auto-update in GuiItem;
+    4. Configures ultra-low-latency DNS (dual bare-UDP domestic + encrypted-tunnel TCP-53 remote + geoip:cn fallback + ServeStale + ParallelQuery; IPv6 kept enabled by default unless -BlockIPv6 is passed) and keeps TUN stack on stable gvisor;
+    5. Atomically downloads and SHA-256 verifies BOTH geoip.dat and geosite.dat before replacing either file (with automatic rollback on copy failure).
 .EXAMPLE
     irm https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/scripts/setup-v2rayN.ps1 | iex
 .EXAMPLE
+    & ([scriptblock]::Create((irm https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/scripts/setup-v2rayN.ps1))) -DryRun
+.EXAMPLE
     & ([scriptblock]::Create((irm https://raw.githubusercontent.com/ArunQuan/v2ray-rules-auto/main/scripts/setup-v2rayN.ps1))) -UltraFastFakeIP
 .EXAMPLE
-    .\setup-v2rayN.ps1 -V2rayNDir "D:\v2rayN-windows-64" -DryRun
+    .\setup-v2rayN.ps1 -V2rayNDir "D:\v2rayN-windows-64" -BlockIPv6
 #>
 [CmdletBinding()]
 param(
@@ -21,6 +23,7 @@ param(
     [string]$Proxy = "",
     [switch]$SkipGeoDownload,
     [switch]$UltraFastFakeIP,
+    [switch]$BlockIPv6,
     [switch]$DryRun
 )
 
@@ -159,7 +162,7 @@ function Resolve-GeoTargetDir {
 
 Write-Host ""
 Write-Host "=====================================================" -ForegroundColor Magenta
-Write-Host "  v2rayN Auto-v4 Setup Tool (ArunQuan/v2ray-rules-auto)" -ForegroundColor Magenta
+Write-Host "  v2rayN Auto-v4.3 Setup Tool (ArunQuan/v2ray-rules-auto)" -ForegroundColor Magenta
 Write-Host "=====================================================" -ForegroundColor Magenta
 
 $targetDir = Find-V2rayNDir -Hint $V2rayNDir
@@ -218,7 +221,7 @@ Set-JsonProp -Obj $simpleDns -Name "DirectDNS" -Value "223.5.5.5,119.29.29.29"
 Set-JsonProp -Obj $simpleDns -Name "RemoteDNS" -Value "tcp://1.1.1.1,tcp://8.8.8.8"
 Set-JsonProp -Obj $simpleDns -Name "BootstrapDNS" -Value "223.5.5.5"
 Set-JsonProp -Obj $simpleDns -Name "DirectExpectedIPs" -Value "geoip:cn"
-Set-JsonProp -Obj $simpleDns -Name "BlockAAAAQuery" -Value $true
+Set-JsonProp -Obj $simpleDns -Name "BlockAAAAQuery" -Value ([bool]$BlockIPv6)
 Set-JsonProp -Obj $simpleDns -Name "ServeStale" -Value $true
 Set-JsonProp -Obj $simpleDns -Name "ParallelQuery" -Value $true
 if ($UltraFastFakeIP) {
@@ -236,7 +239,7 @@ if ($null -ne $cfg.PSObject.Properties["TunModeItem"] -and $null -ne $cfg.TunMod
     }
 }
 
-Write-Info "Applying the following Auto-v4 settings:"
+Write-Info "Applying the following Auto-v4.3 settings:"
 Write-Host "  - ConstItem.GeoSourceUrl                : $GeoSourceUrl"
 Write-Host "  - ConstItem.SrsSourceUrl                : $SrsSourceUrl"
 Write-Host "  - ConstItem.RouteRulesTemplateSourceUrl : $TemplateSourceUrl"
@@ -246,7 +249,7 @@ Write-Host "  - SimpleDNSItem.DirectDNS               : 223.5.5.5,119.29.29.29 (
 Write-Host "  - SimpleDNSItem.RemoteDNS               : tcp://1.1.1.1,tcp://8.8.8.8 (in-tunnel TCP-53)"
 Write-Host "  - SimpleDNSItem.BootstrapDNS            : 223.5.5.5"
 Write-Host "  - SimpleDNSItem.DirectExpectedIPs       : geoip:cn (anti-pollution fallback)"
-Write-Host "  - SimpleDNSItem.BlockAAAAQuery          : true (skip unused IPv6 queries)"
+Write-Host "  - SimpleDNSItem.BlockAAAAQuery          : $([bool]$BlockIPv6) (pass -BlockIPv6 on IPv4-only networks)"
 Write-Host "  - SimpleDNSItem.ServeStale              : true (0.2ms optimistic DNS cache)"
 Write-Host "  - SimpleDNSItem.ParallelQuery           : true (parallel DNS race)"
 if ($UltraFastFakeIP) {
@@ -276,13 +279,16 @@ $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllText($configPath, $updatedJson + "`n", $utf8NoBom)
 Write-Ok "Saved updated config: $configPath"
 
-# Download & verify latest geoip.dat and geosite.dat
+# Stage & SHA-256 verify BOTH geoip.dat and geosite.dat first, then swap atomically with rollback
 if (-not $SkipGeoDownload) {
-    Write-Info "Downloading latest geoip.dat & geosite.dat with SHA-256 verification..."
+    Write-Info "Downloading & SHA-256 verifying both geoip.dat and geosite.dat before swapping..."
     $tmpDir = Join-Path $env:TEMP "v2ray-rules-auto-$ts"
     New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
+    $datNames = @("geoip.dat", "geosite.dat")
+    $staged = @{}
+    $backedUp = @{}
     try {
-        foreach ($fname in @("geoip.dat", "geosite.dat")) {
+        foreach ($fname in $datNames) {
             $datTmp = Join-Path $tmpDir $fname
             $shaTmp = Join-Path $tmpDir "$fname.sha256sum"
             Download-WithOptionalProxy -Url "$ReleaseBase/$fname" -OutFile $datTmp -ProxyUrl $Proxy
@@ -293,11 +299,33 @@ if (-not $SkipGeoDownload) {
             if ($actualHash -ne $expectedHash) {
                 throw "$fname SHA-256 mismatch! expected=$expectedHash actual=$actualHash"
             }
-            Copy-Item -Path $datTmp -Destination (Join-Path $geoDir $fname) -Force
-            Write-Ok "Verified and updated: $fname"
+            $staged[$fname] = $datTmp
+            Write-Ok "Verified staged file: $fname"
+        }
+
+        # Both files verified; back up existing .dat files and swap together
+        foreach ($fname in $datNames) {
+            $dest = Join-Path $geoDir $fname
+            if (Test-Path $dest) {
+                $bakDat = Join-Path $tmpDir "$fname.prev"
+                Copy-Item -Path $dest -Destination $bakDat -Force
+                $backedUp[$fname] = $bakDat
+            }
+        }
+        try {
+            foreach ($fname in $datNames) {
+                Copy-Item -Path $staged[$fname] -Destination (Join-Path $geoDir $fname) -Force
+            }
+            Write-Ok "Atomically updated both geoip.dat and geosite.dat."
+        } catch {
+            Write-Warn "Swap failed ($($_.Exception.Message)); rolling back previous .dat files..."
+            foreach ($fname in $backedUp.Keys) {
+                Copy-Item -Path $backedUp[$fname] -Destination (Join-Path $geoDir $fname) -Force -ErrorAction SilentlyContinue
+            }
+            throw
         }
     } catch {
-        Write-Warn "Geo file download failed (GitHub direct access may be slow): $($_.Exception.Message)"
+        Write-Warn "Geo file download/verification skipped (existing .dat files kept untouched): $($_.Exception.Message)"
         Write-Warn "Config is already saved! Launch v2rayN and update GeoFiles via Help -> Check for updates (with proxy)."
     } finally {
         Remove-Item -Path $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
@@ -308,5 +336,5 @@ Write-Host ""
 Write-Host "================ Done! Final Step in v2rayN ================" -ForegroundColor Green
 Write-Host "1. Re-open v2rayN;"
 Write-Host "2. Settings -> Routing Setting -> Import rulesets (top-left);"
-Write-Host "3. Select the 'Auto-v4.2' smart routing preset (adblock or noad) and click Confirm!"
+Write-Host "3. Select the 'Auto-v4.3' smart routing preset (adblock or noad) and click Confirm!"
 Write-Host "============================================================" -ForegroundColor Green

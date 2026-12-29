@@ -33,6 +33,7 @@ REQUIRED_GEOIP_SRS = [
 REQUIRED_GEOSITE_SRS = [
     "geosite-cn.srs",
     "geosite-tld-cn.srs",
+    "geosite-apple.srs",
     "geosite-apple-cn.srs",
     "geosite-apple-tvplus.srs",
     "geosite-apple-intelligence.srs",
@@ -101,13 +102,9 @@ def check_v2rayn_tun_dns_safety() -> None:
             if r.get("outboundTag") != "block" or not domains:
                 continue
 
-            # Guard 3: Never combine block+domain with port/network (SingboxDnsService ignores port/network).
-            if r.get("port") or r.get("network"):
-                raise RuntimeError(
-                    f"{name}[{idx}] combines outboundTag=block + domain with port/network; "
-                    "v2rayN sing-box TUN turns this into unconditional DNS NXDOMAIN!"
-                )
-            # Guard 4: Every block+domain rule must set ruleType=1 (ERuleType.Routing) to avoid 11.2s Windows NXDOMAIN stall.
+            # Guard 3: Every block+domain rule MUST set ruleType=1 (ERuleType.Routing).
+            # With ruleType=1, v2rayN SingboxDnsService skips it completely (zero DNS NXDOMAIN / zero 11s stall),
+            # while SingboxRoutingService & Xray enforce exact routing-layer reject (including UDP/443 QUIC blocks).
             if r.get("ruleType") != 1:
                 raise RuntimeError(
                     f"{name}[{idx}] outboundTag=block + domain must set ruleType=1 (ERuleType.Routing) "
@@ -118,45 +115,60 @@ def check_v2rayn_tun_dns_safety() -> None:
                     f"{name}[{idx}] still references bloated 2MB geosite:category-ads-all (high false positives); "
                     "use surgical strict pure-ad list instead!"
                 )
-            overlap = set(domains) & forbidden_block_geosites
-            if overlap:
-                raise RuntimeError(
-                    f"{name}[{idx}] blocks normal overseas geosite {sorted(overlap)} unconditionally!"
-                )
-            for protected in (
-                "full:img2.360buyimg.com",
-                "full:mapi.m.jd.com",
-                "full:kepler.jd.com",
-                "full:hybrid.miniapp.taobao.com",
-                "full:static.cloudflareinsights.com",
-                "full:collector.github.com",
-                "domain:googletagmanager.com",
-                "domain:google-analytics.com",
-            ):
-                if protected in domains:
-                    raise RuntimeError(f"{name}[{idx}] leaked protected e-commerce/analytics domain: {protected}")
+            # Only unconditional (non-port/network-scoped) block rules are pure-ad lists; check their floor & safety
+            is_unconditional_ad_rule = not r.get("port") and not r.get("network")
+            if is_unconditional_ad_rule:
+                if len(domains) < 500:
+                    raise RuntimeError(
+                        f"{name}[{idx}] pure-ad block rule shrank to {len(domains)} (< 500 floor)!"
+                    )
+                overlap = set(domains) & forbidden_block_geosites
+                if overlap:
+                    raise RuntimeError(
+                        f"{name}[{idx}] blocks normal overseas geosite {sorted(overlap)} unconditionally!"
+                    )
+                for protected in (
+                    "full:img2.360buyimg.com",
+                    "full:mapi.m.jd.com",
+                    "full:kepler.jd.com",
+                    "full:hybrid.miniapp.taobao.com",
+                    "full:static.cloudflareinsights.com",
+                    "full:collector.github.com",
+                    "domain:googletagmanager.com",
+                    "domain:google-analytics.com",
+                ):
+                    if protected in domains:
+                        raise RuntimeError(f"{name}[{idx}] leaked protected e-commerce/analytics domain: {protected}")
 
-            # Guard 5: No earlier direct domain/full rule may shadow any pure-ad entry (e.g. old domain:360.cn bug).
-            earlier_direct_suffix: set[str] = set()
-            earlier_direct_exact: set[str] = set()
-            for prev in raw_rules[:idx]:
-                if not prev.get("enabled", True) or prev.get("outboundTag") != "direct":
-                    continue
-                for pd in prev.get("domain") or []:
-                    if pd.startswith("domain:"):
-                        earlier_direct_suffix.add(pd[7:].lower())
-                    elif pd.startswith("full:"):
-                        earlier_direct_exact.add(pd[5:].lower())
-            shadowed = []
-            for ad in domains:
-                val = ad.split(":", 1)[1].lower() if ":" in ad else ad.lower()
-                if val in earlier_direct_exact or any(val == s or val.endswith("." + s) for s in earlier_direct_suffix):
-                    shadowed.append(ad)
-            if shadowed:
-                raise RuntimeError(
-                    f"{name}[{idx}] has {len(shadowed)} ad rules shadowed by earlier direct rules: {shadowed[:8]}"
-                )
-    print("[OK] v2rayN sing-box TUN DNS, duplicate-tag guard, zero-shadow adblock & strict-ad audit passed")
+                # Guard 5: No earlier direct domain/full rule may shadow any pure-ad entry (e.g. old domain:360.cn bug).
+                earlier_direct_suffix: set[str] = set()
+                earlier_direct_exact: set[str] = set()
+                for prev in raw_rules[:idx]:
+                    if not prev.get("enabled", True) or prev.get("outboundTag") != "direct":
+                        continue
+                    for pd in prev.get("domain") or []:
+                        if pd.startswith("domain:"):
+                            earlier_direct_suffix.add(pd[7:].lower())
+                        elif pd.startswith("full:"):
+                            earlier_direct_exact.add(pd[5:].lower())
+                shadowed = []
+                for ad in domains:
+                    val = ad.split(":", 1)[1].lower() if ":" in ad else ad.lower()
+                    if val in earlier_direct_exact or any(val == s or val.endswith("." + s) for s in earlier_direct_suffix):
+                        shadowed.append(ad)
+                if shadowed:
+                    raise RuntimeError(
+                        f"{name}[{idx}] has {len(shadowed)} ad rules shadowed by earlier direct rules: {shadowed[:8]}"
+                    )
+
+    # Guard 6: whitelist.json (minus pure-ad rule) and whitelist-noad.json must be 100% identical
+    wl = json.loads((ROOT / "v2rayN" / "whitelist.json").read_text(encoding="utf-8"))
+    wl_noad = json.loads((ROOT / "v2rayN" / "whitelist-noad.json").read_text(encoding="utf-8"))
+    wl_non_ad = [r for r in wl if not (r.get("outboundTag") == "block" and r.get("domain") and not r.get("port") and not r.get("network"))]
+    if wl_non_ad != wl_noad:
+        raise RuntimeError("whitelist.json and whitelist-noad.json diverge on non-ad rules!")
+
+    print("[OK] v2rayN sing-box TUN DNS, duplicate-tag guard, ad-floor(>=500), non-ad parity & zero-shadow audit passed")
 
 
 def test_xray(xray_bin: Path, asset_dir: Path) -> None:
@@ -480,14 +492,18 @@ def test_singbox(singbox_bin: Path, srs_dir: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--xray", type=Path, required=True)
-    parser.add_argument("--singbox", type=Path, required=True)
+    parser.add_argument("--singbox", type=Path, required=False)
     parser.add_argument("--asset-dir", type=Path, required=True)
-    parser.add_argument("--srs-dir", type=Path, required=True)
+    parser.add_argument("--srs-dir", type=Path, required=False)
+    parser.add_argument("--skip-singbox", action="store_true")
     args = parser.parse_args()
 
     check_v2rayn_tun_dns_safety()
     test_xray(args.xray, args.asset_dir)
-    test_singbox(args.singbox, args.srs_dir)
+    if not args.skip_singbox:
+        if not args.singbox or not args.srs_dir:
+            raise RuntimeError("--singbox and --srs-dir are required unless --skip-singbox is set")
+        test_singbox(args.singbox, args.srs_dir)
 
 
 if __name__ == "__main__":
