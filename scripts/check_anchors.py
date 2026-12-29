@@ -562,9 +562,9 @@ def run_dual_core_dns_fault_matrix(
         "cvm.ap-singapore.tencentcloudapi.com", "cvm.intl.tencentcloudapi.com", "cvm.tencentcloudapi.com",
         "ru.ccb.com", "wetv.qq.com", "hk.weibo.com", "api.setting.intl.miui.com", "apmplus.ap-southeast-1.volces.com",
         "iam.ae-ad-1.myhuaweicloud.com", "ap-singapore.tencentcos.com", "global.market.xiaomi.com",
-        "c.mi.com", "cn.bing.com", "captive.apple.com", "unknown-29271.cn", "unlisted-5629.org",
-        "cvm.ap-guangzhou.tencentcloudapi.com", "ebank.ccb.com", "weixin.qq.com", "www.weibo.com",
-        "www.mi.com", "api.installer.xiaomi.com", "iam.cn-north-4.myhuaweicloud.com",
+        "shortconn.im.qcloud.com", "hk.file.myqcloud.com", "ak-p.tripcdn.com", "unknown-29271.cn", "unlisted-5629.org",
+        "cvm.ap-guangzhou.tencentcloudapi.com", "bj.ccb.com", "lol.qq.com", "cdn.qcloud.com",
+        "vod2.myqcloud.com", "cn-hangzhou.log.aliyuncs.com", "dimg04.tripcdn.com",
         "alibaba.cdn.steampipe.steamcontent.com",
     ]
 
@@ -909,6 +909,7 @@ def main() -> None:
         "cvm.ap-singapore.tencentcloudapi.com", "cvm.intl.tencentcloudapi.com", "cvm.tencentcloudapi.com",
         "ru.ccb.com", "hk.ccb.com", "wetv.qq.com", "hk.weibo.com", "us.weibo.com",
         "api.setting.intl.miui.com", "apmplus.ap-southeast-1.volces.com", "www.unionpayintl.com",
+        "shortconn.im.qcloud.com", "hk.file.myqcloud.com", "ak-p.tripcdn.com", "aw-s.tripcdn.com",
         "global.market.xiaomi.com", "c.mi.com", "cncc.bingj.com", "www.java.com", "dl.acm.org",
         "adjust.com", "app.adjust.com", "live-api.hktvmall.com", "www.worldbank.org",
         "unknown-29271.cn", "unlisted-5629.org",
@@ -948,7 +949,7 @@ def main() -> None:
     run_preset_anchors(args.xray, args.asset_dir, "whitelist.json", "AsIs", all_ad_entries, quiet=True)
     print(f"[PASS] Full pure-ad regression passed {len(all_ad_entries)}/{len(all_ad_entries)}")
 
-    print("[ALL PASS] Auto-v5.2 (Policy v1.2) routing, Steam suite, full cross-border mixed splits, poisoned-CN-IP, dual-core stateful + real-cache-expiry 0-leak DNS fault matrix & 100% pure-ad regression passed.")
+    print("[ALL PASS] Auto-v5.3 (Policy v1.3) routing, Steam suite, full cross-border mixed splits, expanded CN domestic subdomains, poisoned-CN-IP, dual-core stateful + real-cache-expiry 0-leak DNS fault matrix & 100% pure-ad regression passed.")
 
 
 if __name__ == "__main__":

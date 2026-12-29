@@ -336,7 +336,7 @@ def _translate_preset_like_v2rayn(
     direct_tags = ["direct-dns-1", "direct-dns-2"]
     remote_tags = ["remote-dns-1", "remote-dns-2"]
     dns_servers: list[dict] = [
-        {"type": "tcp", "tag": "local-local", "server": "1.1.1.1"},
+        {"type": "udp", "tag": "local-local", "server": "223.5.5.5"},
         {"type": "tcp", "tag": "remote-dns-1", "server": "1.1.1.1", "detour": "proxy", "domain_resolver": "local-local"},
         {"type": "tcp", "tag": "remote-dns-2", "server": "8.8.8.8", "detour": "proxy", "domain_resolver": "local-local"},
         {"type": "udp", "tag": "direct-dns-1", "server": "223.5.5.5", "domain_resolver": "local-local"},

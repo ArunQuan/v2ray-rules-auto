@@ -1,16 +1,17 @@
 <#
 .SYNOPSIS
-    One-click v2rayN Policy v1.2 setup for ArunQuan/v2ray-rules-auto (Auto-v5.2 Unified).
+    One-click v2rayN Policy v1.3 setup for ArunQuan/v2ray-rules-auto (Auto-v5.3 Unified).
 .DESCRIPTION
     Pure Windows PowerShell 5.1+ native script (100% ASCII, no BOM, safe for both `irm | iex` and local execution):
     1. Auto-locates v2rayN folder (running process, common folders, or folder picker);
-    2. Pre-downloads & SHA-256 verifies BOTH geoip.dat and geosite.dat (with Policy v1.1 CN-STRICT/OVERSEAS-STRICT)
+    2. Pre-downloads & SHA-256 verifies BOTH geoip.dat and geosite.dat (with Policy v1.3 CN-STRICT/OVERSEAS-STRICT)
        from ONE pinned GitHub Release tag FIRST while v2rayN & proxy are STILL running;
     3. Verifies geosite.dat actually contains CN-STRICT & OVERSEAS-STRICT tags before touching guiNConfig.json
        (if pre-download fails and existing local geosite.dat lacks strict tags, safely aborts without breaking config);
     4. Gracefully closes running v2rayN via CloseMainWindow() so Windows system proxy is torn down cleanly;
     5. Backs up guiNConfig.json (never touches proxy nodes, subscriptions, or personal settings) and writes
-       Policy v1.1 Auto-v5.1 settings (DomainStrategy=AsIs, DirectExpectedIPs="", BootstrapDNS=tcp://1.1.1.1,
+       Policy v1.3 Auto-v5.3 settings (DomainStrategy=AsIs, DirectExpectedIPs="", BootstrapDNS=223.5.5.5 for reliable
+       domain-based proxy nodes in China; pass -OverseasBootstrap for tcp://1.1.1.1 on IP-only nodes,
        ParallelQuery=false, UseSystemHosts=false, AddCommonHosts=false, GlobalFakeIp=false, TunModeItem.Stack=gvisor);
     6. Atomically swaps both pre-verified .dat files with FULL fault-isolated rollback on failure:
        restores previous .dat files, deletes any partial first-install .dat file, AND restores guiNConfig.json!
@@ -27,6 +28,7 @@ param(
     [switch]$ForceConfigOnly,
     [switch]$UltraFastFakeIP,
     [switch]$EnableParallelQuery,
+    [switch]$OverseasBootstrap,
     [switch]$BlockIPv6,
     [switch]$DryRun
 )
@@ -258,7 +260,7 @@ function Stop-V2rayNGracefully {
 
 Write-Host ""
 Write-Host "===========================================================" -ForegroundColor Magenta
-Write-Host "  v2rayN Auto-v5.2 Policy v1.2 Setup (ArunQuan/v2ray-rules-auto)" -ForegroundColor Magenta
+Write-Host "  v2rayN Auto-v5.3 Policy v1.3 Setup (ArunQuan/v2ray-rules-auto)" -ForegroundColor Magenta
 Write-Host "===========================================================" -ForegroundColor Magenta
 
 $targetDir = Find-V2rayNDir -Hint $V2rayNDir
@@ -272,7 +274,10 @@ if (-not (Test-Path $configPath)) {
 
 $geoDir = Resolve-GeoTargetDir -RootDir $targetDir
 
-Write-Info "Target Policy v1.2 Auto-v5.2 settings:"
+$bootstrapDns = if ($OverseasBootstrap) { "tcp://1.1.1.1" } else { "223.5.5.5" }
+$bootstrapNote = if ($OverseasBootstrap) { "overseas bootstrap (-OverseasBootstrap, IP-only nodes)" } else { "China IP bootstrap for domain-based nodes (pass -OverseasBootstrap for tcp://1.1.1.1)" }
+
+Write-Info "Target Policy v1.3 Auto-v5.3 settings:"
 Write-Host "  - ConstItem.GeoSourceUrl                : $GeoSourceUrl"
 Write-Host "  - ConstItem.SrsSourceUrl                : $SrsSourceUrl"
 Write-Host "  - ConstItem.RouteRulesTemplateSourceUrl : $TemplateSourceUrl"
@@ -280,7 +285,7 @@ Write-Host "  - GuiItem.AutoUpdateInterval            : 168h (weekly)"
 Write-Host "  - RoutingBasicItem.DomainStrategy       : AsIs (unknown public domains -> proxy, native IP independent)"
 Write-Host "  - SimpleDNSItem.DirectDNS               : 223.5.5.5,119.29.29.29 (cn-strict + 12 Steam CN download hosts only)"
 Write-Host "  - SimpleDNSItem.RemoteDNS               : tcp://1.1.1.1,tcp://8.8.8.8 (overseas + unknown domains, 0 fallback)"
-Write-Host "  - SimpleDNSItem.BootstrapDNS            : tcp://1.1.1.1 (non-domestic bootstrap)"
+Write-Host "  - SimpleDNSItem.BootstrapDNS            : $bootstrapDns ($bootstrapNote)"
 Write-Host "  - SimpleDNSItem.DirectExpectedIPs       : (empty; cn-strict is pre-verified disjoint)"
 Write-Host "  - SimpleDNSItem.UseSystemHosts          : false"
 Write-Host "  - SimpleDNSItem.AddCommonHosts          : false"
@@ -326,7 +331,7 @@ try {
                     throw "$fname SHA-256 mismatch! expected=$expectedHash actual=$actualHash"
                 }
                 if ($fname -eq "geosite.dat" -and -not (Test-GeositeHasStrictTags -Path $datTmp)) {
-                    throw "Downloaded geosite.dat is missing required Policy v1.1 tags (CN-STRICT / OVERSEAS-STRICT)!"
+                    throw "Downloaded geosite.dat is missing required Policy v1.3 tags (CN-STRICT / OVERSEAS-STRICT)!"
                 }
                 $staged[$fname] = $datTmp
                 Write-Ok "Verified staged file: $fname (release $pinnedTag)"
@@ -344,9 +349,9 @@ try {
             Write-Ok "Existing local geosite.dat already contains CN-STRICT & OVERSEAS-STRICT tags; safe to update config."
         } elseif ($ForceConfigOnly) {
             Write-Warn "ForceConfigOnly set: proceeding even though local geosite.dat lacks CN-STRICT/OVERSEAS-STRICT."
-            Write-Warn "You MUST update GeoFiles inside v2rayN BEFORE importing Auto-v5.1 routing!"
+            Write-Warn "You MUST update GeoFiles inside v2rayN BEFORE importing Auto-v5.3 routing!"
         } else {
-            throw "Aborted safely (guiNConfig.json untouched): neither downloaded nor local geosite.dat contains CN-STRICT & OVERSEAS-STRICT tags required by Auto-v5.1. Retry with working proxy (-Proxy http://127.0.0.1:10808) or pass -ForceConfigOnly."
+            throw "Aborted safely (guiNConfig.json untouched): neither downloaded nor local geosite.dat contains CN-STRICT & OVERSEAS-STRICT tags required by Auto-v5.3. Retry with working proxy (-Proxy http://127.0.0.1:10808) or pass -ForceConfigOnly."
         }
     }
 
@@ -374,7 +379,7 @@ try {
     $simpleDns = Ensure-SubObject -Parent $cfg -Name "SimpleDNSItem"
     Set-JsonProp -Obj $simpleDns -Name "DirectDNS" -Value "223.5.5.5,119.29.29.29"
     Set-JsonProp -Obj $simpleDns -Name "RemoteDNS" -Value "tcp://1.1.1.1,tcp://8.8.8.8"
-    Set-JsonProp -Obj $simpleDns -Name "BootstrapDNS" -Value "tcp://1.1.1.1"
+    Set-JsonProp -Obj $simpleDns -Name "BootstrapDNS" -Value $bootstrapDns
     Set-JsonProp -Obj $simpleDns -Name "DirectExpectedIPs" -Value ""
     Set-JsonProp -Obj $simpleDns -Name "UseSystemHosts" -Value $false
     Set-JsonProp -Obj $simpleDns -Name "AddCommonHosts" -Value $false
@@ -460,8 +465,8 @@ try {
 
 Write-Host ""
 Write-Host "================ Done! Final Steps in v2rayN ================" -ForegroundColor Green
-Write-Host "1. Re-open v2rayN (prefer server IP for proxy nodes, keeping TLS SNI intact);"
+Write-Host "1. Re-open v2rayN (domain-based & IP-based proxy nodes both work with BootstrapDNS=$bootstrapDns);"
 Write-Host "2. Help -> Check for updates -> Update GeoFiles (pulls geosite-cn-strict.srs & geosite-overseas-strict.srs);"
-Write-Host "3. Settings -> Routing Setting -> Import rulesets (top-left) -> Enable 'Auto-v5.2' & Confirm!"
-Write-Host "   (Policy v1.2 requires updated geosite.dat/.srs BEFORE enabling Auto-v5.2 routing.)"
+Write-Host "3. Settings -> Routing Setting -> Import rulesets (top-left) -> Enable 'Auto-v5.3' & Confirm!"
+Write-Host "   (Policy v1.3 requires updated geosite.dat/.srs BEFORE enabling Auto-v5.3 routing.)"
 Write-Host "=============================================================" -ForegroundColor Green
