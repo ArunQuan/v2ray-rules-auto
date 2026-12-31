@@ -34,7 +34,7 @@
     "outboundTag": "block",
     "enabled": true,
     "ruleType": 1,
-    "remarks": "国内外精准纯广告拦截(607条；零电商/支付/功能误杀，仅路由TCP RST秒拒)",
+    "remarks": "国内外精准纯广告拦截(609条；零电商/支付/功能误杀，仅路由TCP RST秒拒)",
     "domain": [
       "domain:1rtb.com",
       "domain:2mdn-cn.net",
@@ -548,6 +548,8 @@
       "full:smartad.10010.com",
       "full:sms.ads.oppomobile.com",
       "full:ssapi.anythinktech.com",
+      "full:ssp-sdk-api.jiguang.cn",
+      "full:ssp-sdk-status.jiguang.cn",
       "full:ssp.cloooud.com",
       "full:static-s.iqiyi.com",
       "full:static.ads-twitter.com",
